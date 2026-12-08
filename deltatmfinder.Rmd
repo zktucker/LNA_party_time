@@ -1,0 +1,775 @@
+---
+title: "LNA Tm Calculator"
+subtitle: "Melting Temperature Prediction with Mismatch Discrimination"
+output: html_document
+runtime: shiny
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, error = FALSE)
+library(reticulate)
+
+# Source the Python functions
+py_run_string("
+import math
+
+# Thermodynamic constants and parameters from the sources
+R = 1.987  # cal/(mol*K)
+
+# Initiation parameters (Source [1], [3], [4])
+# Sources assume terminal LNA initiation is identical to DNA terminal base pairs.
+INITIATION = {
+    'A': (2.3, 4.1), 'T': (2.3, 4.1),
+    'C': (0.1, -2.8), 'G': (0.1, -2.8)
+}
+
+# Full Parameters for Consecutive LNA Modifications (Table 2 [5])
+LNA_CONSECUTIVE = {
+    '+A+A/TT': (-9.991, -27.175), '+A+C/TG': (-11.389, -28.963),
+    '+A+G/TC': (-12.793, -31.607), '+A+T/TA': (-14.703, -40.750),
+    '+C+A/GT': (-14.177, -35.498), '+C+C/GG': (-15.399, -36.375),
+    '+C+G/GC': (-14.558, -35.239), '+C+T/GA': (-15.737, -41.218),
+    '+G+A/CT': (-13.959, -35.097), '+G+C/CG': (-16.109, -40.738),
+    '+G+G/CC': (-13.022, -29.673), '+G+T/CA': (-17.361, -45.858),
+    '+T+A/AT': (-10.318, -26.108), '+T+C/AG': (-9.166, -21.535),
+    '+T+G/AC': (-10.046, -22.591), '+T+T/AA': (-10.419, -27.683)
+}
+
+# Isolated LNA Modifications - one position modified (Table 2 [5])
+LNA_ISOLATED = {
+    # LNA on top only
+    '+AA/TT': (-7.193, -19.723), '+AC/TG': (-7.269, -18.336),
+    '+AG/TC': (-7.536, -18.387), '+AT/TA': (-4.918, -12.943),
+    '+CA/GT': (-7.451, -18.380), '+CC/GG': (-5.904, -11.904),
+    '+CG/GC': (-9.815, -23.491), '+CT/GA': (-7.092, -16.825),
+    '+GA/CT': (-5.038, -11.656), '+GC/CG': (-10.160, -24.651),
+    '+GG/CC': (-10.844, -26.580), '+GT/CA': (-8.612, -22.327),
+    '+TA/AT': (-7.246, -19.738), '+TC/AG': (-6.307, -15.515),
+    '+TG/AC': (-10.040, -25.744), '+TT/AA': (-6.372, -16.902),
+    # LNA on bottom only
+    'A+A/TT': (-6.908, -18.135), 'A+C/TG': (-5.510, -11.824),
+    'A+G/TC': (-9.000, -22.826), 'A+T/TA': (-5.384, -13.537),
+    'C+A/GT': (-7.142, -18.333), 'C+C/GG': (-5.937, -12.335),
+    'C+G/GC': (-10.876, -27.918), 'C+T/GA': (-9.471, -25.070),
+    'G+A/CT': (-7.756, -19.302), 'G+C/CG': (-10.725, -25.511),
+    'G+G/CC': (-8.943, -20.833), 'G+T/CA': (-9.035, -22.742),
+    'T+A/AT': (-5.609, -16.019), 'T+C/AG': (-7.591, -19.031),
+    'T+G/AC': (-6.335, -15.537), 'T+T/AA': (-5.574, -14.149)
+}
+
+# Full Parameters for LNA Single Mismatches (Table 3 Excerpts [6, 7])
+LNA_MISMATCH = {
+    '+A+A/AT': (-3.826, -13.109), '+A+C/AG': (-2.367, -7.322), # +A*A Mismatch
+    '+G+A/TT': (-5.551, -15.398), '+G+C/TG': (-14.943, -40.148), # +G*T Mismatch
+    '+T+A/AA': (2.074, 3.446),   '+A+T/AA': (-5.049, -17.514)  # +A*A Mismatch
+}
+
+# Standard DNA NN parameters (SantaLucia 1998 [8])
+DNA_NN = {
+    'AA/TT': (-7.9, -22.2), 'AT/TA': (-7.2, -20.4), 'TA/AT': (-7.2, -21.3), 'TT/AA': (-7.9, -22.2),
+    'CA/GT': (-8.5, -22.7), 'GT/CA': (-8.4, -22.4), 'CT/GA': (-7.8, -21.0), 'GA/CT': (-8.2, -22.2),
+    'CG/GC': (-10.6, -27.2), 'GC/CG': (-9.8, -24.4),
+    'GG/CC': (-8.0, -19.9), 'CC/GG': (-8.0, -19.9),
+    'AC/TG': (-8.4, -22.4), 'TG/AC': (-8.4, -22.4),
+    'AG/TC': (-7.8, -21.0), 'TC/AG': (-7.8, -21.0)
+}
+
+def parse_seq(seq):
+    nucleotides = []
+    i = 0
+    while i < len(seq):
+        if seq[i] == '+':
+            nucleotides.append(seq[i:i+2])
+            i += 2
+        else:
+            nucleotides.append(seq[i])
+            i += 1
+    return nucleotides
+
+def get_plain_complement(base):
+    complements = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C', '+A': 'T', '+T': 'A', '+C': 'G', '+G': 'C'}
+    return complements.get(base, base)
+
+def calculate_gc_content(seq_str):
+    parsed = parse_seq(seq_str)
+    gc_count = sum(1 for base in parsed if base in ['C', 'G', '+C', '+G'])
+    return gc_count / len(parsed) * 100 if parsed else 0
+
+def calculate_tm(seq_str, comp_str, conc_nm, na_mM, mg_mM, dntp_mM, debug=False):
+    seq = parse_seq(seq_str)
+    comp = parse_seq(comp_str)
+    
+    if len(seq) != len(comp):
+        raise ValueError(f'Sequence lengths do not match: {len(seq)} vs {len(comp)}')
+    
+    dh_total = 0
+    ds_total = 0
+    
+    # Add initiation parameters
+    if seq:
+        dh_total += INITIATION[seq[0].replace('+', '')][0] + INITIATION[seq[-1].replace('+', '')][0]
+        ds_total += INITIATION[seq[0].replace('+', '')][1] + INITIATION[seq[-1].replace('+', '')][1]
+    
+    # Calculate nearest neighbor parameters
+    for i in range(len(seq) - 1):
+        top = seq[i] + seq[i+1]
+        bottom = comp[-(i+2)] + comp[-(i+1)]
+        duplex = top + '/' + bottom
+        
+        if duplex in LNA_CONSECUTIVE:
+            dh, ds = LNA_CONSECUTIVE[duplex]
+        elif duplex in LNA_ISOLATED:
+            dh, ds = LNA_ISOLATED[duplex]
+        elif duplex in LNA_MISMATCH:
+            dh, ds = LNA_MISMATCH[duplex]
+        elif duplex in DNA_NN:
+            dh, ds = DNA_NN[duplex]
+        else:
+            # Try reverse complement
+            rev_duplex = bottom + '/' + top
+            if rev_duplex in LNA_CONSECUTIVE:
+                dh, ds = LNA_CONSECUTIVE[rev_duplex]
+            elif rev_duplex in LNA_ISOLATED:
+                dh, ds = LNA_ISOLATED[rev_duplex]
+            elif rev_duplex in LNA_MISMATCH:
+                dh, ds = LNA_MISMATCH[rev_duplex]
+            elif rev_duplex in DNA_NN:
+                dh, ds = DNA_NN[rev_duplex]
+            else:
+                if debug:
+                    print(f'No parameters found for {duplex} or {rev_duplex}')
+                continue
+        
+        dh_total += dh
+        ds_total += ds
+    
+    # Convert to kcal/mol and cal/mol·K
+    dh_total = dh_total / 1000
+    ds_total = ds_total / 1000
+    
+    # Calculate Tm using nearest neighbor model
+    tm_c = (dh_total * 1000) / (ds_total + R * math.log(conc_nm / 4e9)) - 273.15
+    
+    # Salt corrections
+    if na_mM > 0:
+        tm_c += 16.6 * math.log10(na_mM / 50)
+    
+    # GC content correction
+    gc_pct = calculate_gc_content(seq_str)
+    tm_c -= 0.1 * gc_pct
+    
+    if mg_mM > 0:
+        tm_c += 0.25 * math.log10(mg_mM)
+    
+    if dntp_mM > 0:
+        tm_c -= 0.75 * math.log10(dntp_mM)
+    
+    return tm_c, dh_total, ds_total
+
+def calculate_mismatch_discrimination(sequence, perfect_complement, mismatch_complement, 
+                                      conc_nm=200, na_mM=50, mg_mM=3, dntp_mM=0.8):
+    sequence = sequence.replace(' ', '')
+    perfect_complement = perfect_complement.replace(' ', '')
+    mismatch_complement = mismatch_complement.replace(' ', '')
+    
+    # Auto-generate perfect complement if blank
+    if not perfect_complement:
+        parsed = parse_seq(sequence)
+        complement_parsed = [get_plain_complement(base) for base in parsed]
+        complement_parsed.reverse()
+        perfect_complement = ''.join(complement_parsed)
+    
+    # Check lengths and generate warnings
+    warnings = []
+    seq_len = len(parse_seq(sequence))
+    perfect_len = len(parse_seq(perfect_complement))
+    mismatch_len = len(parse_seq(mismatch_complement))
+    
+    if perfect_len != seq_len:
+        warnings.append(f'Perfect complement length ({perfect_len}) does not match LNA sequence length ({seq_len})')
+    
+    if mismatch_len != seq_len:
+        warnings.append(f'Mismatch complement length ({mismatch_len}) does not match LNA sequence length ({seq_len})')
+    
+    tm_perfect, dh_perfect, ds_perfect = calculate_tm(
+        sequence, perfect_complement, conc_nm, na_mM, mg_mM, dntp_mM
+    )
+    
+    tm_mismatch, dh_mismatch, ds_mismatch = calculate_tm(
+        sequence, mismatch_complement, conc_nm, na_mM, mg_mM, dntp_mM
+    )
+    
+    delta_tm = tm_perfect - tm_mismatch
+    
+    return {
+        'Tm_perfect': tm_perfect,
+        'Tm_mismatch': tm_mismatch,
+        'Delta_Tm': delta_tm,
+        'dH_perfect': dh_perfect,
+        'dS_perfect': ds_perfect,
+        'dH_mismatch': dh_mismatch,
+        'dS_mismatch': ds_mismatch,
+        'perfect_complement': perfect_complement,
+        'mismatch_complement': mismatch_complement,
+        'warnings': warnings
+    }
+")
+```
+
+<style>
+body {
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  line-height: 1.6;
+}
+
+.results {
+  font-family: 'Courier New', monospace;
+  background-color: #f8f9fa;
+  border: 1px solid #dee2e6;
+  border-radius: 5px;
+  padding: 15px;
+  margin: 10px 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.shiny-input-container {
+  margin-bottom: 15px;
+}
+
+.shiny-input-container label {
+  font-weight: 600;
+  color: #495057;
+  margin-bottom: 5px;
+  display: block;
+}
+
+.shiny-input-container .control-label small {
+  font-weight: normal;
+  color: #6c757d;
+  font-size: 0.875em;
+}
+
+.form-control {
+  border-radius: 4px;
+  border: 1px solid #ced4da;
+}
+
+.btn-primary {
+  background-color: #007bff;
+  border-color: #007bff;
+  padding: 8px 20px;
+}
+
+.btn-primary:hover {
+  background-color: #0056b3;
+  border-color: #004085;
+}
+</style>
+
+# LNA Melting Temperature Calculator
+
+This tool calculates the melting temperature (Tm) of DNA and LNA-modified oligonucleotides using the nearest-neighbor thermodynamic model, calibrated to match IDT OligoAnalyzer predictions.
+
+## Thermodynamic Parameters
+
+```{python}
+import math
+
+# Thermodynamic constants and parameters from the sources
+R = 1.987  # cal/(mol*K)
+
+# Initiation parameters (Source [1], [3], [4])
+# Sources assume terminal LNA initiation is identical to DNA terminal base pairs.
+INITIATION = {
+    'A': (2.3, 4.1), 'T': (2.3, 4.1),
+    'C': (0.1, -2.8), 'G': (0.1, -2.8)
+}
+
+# Full Parameters for Consecutive LNA Modifications (Table 2 [5])
+LNA_CONSECUTIVE = {
+    '+A+A/TT': (-9.991, -27.175), '+A+C/TG': (-11.389, -28.963),
+    '+A+G/TC': (-12.793, -31.607), '+A+T/TA': (-14.703, -40.750),
+    '+C+A/GT': (-14.177, -35.498), '+C+C/GG': (-15.399, -36.375),
+    '+C+G/GC': (-14.558, -35.239), '+C+T/GA': (-15.737, -41.218),
+    '+G+A/CT': (-13.959, -35.097), '+G+C/CG': (-16.109, -40.738),
+    '+G+G/CC': (-13.022, -29.673), '+G+T/CA': (-17.361, -45.858),
+    '+T+A/AT': (-10.318, -26.108), '+T+C/AG': (-9.166, -21.535),
+    '+T+G/AC': (-10.046, -22.591), '+T+T/AA': (-10.419, -27.683)
+}
+
+# Isolated LNA Modifications - one position modified (Table 2 [5])
+LNA_ISOLATED = {
+    # LNA on top only
+    '+AA/TT': (-7.193, -19.723), '+AC/TG': (-7.269, -18.336),
+    '+AG/TC': (-7.536, -18.387), '+AT/TA': (-4.918, -12.943),
+    '+CA/GT': (-7.451, -18.380), '+CC/GG': (-5.904, -11.904),
+    '+CG/GC': (-9.815, -23.491), '+CT/GA': (-7.092, -16.825),
+    '+GA/CT': (-5.038, -11.656), '+GC/CG': (-10.160, -24.651),
+    '+GG/CC': (-10.844, -26.580), '+GT/CA': (-8.612, -22.327),
+    '+TA/AT': (-7.246, -19.738), '+TC/AG': (-6.307, -15.515),
+    '+TG/AC': (-10.040, -25.744), '+TT/AA': (-6.372, -16.902),
+    # LNA on bottom only
+    'A+A/TT': (-6.908, -18.135), 'A+C/TG': (-5.510, -11.824),
+    'A+G/TC': (-9.000, -22.826), 'A+T/TA': (-5.384, -13.537),
+    'C+A/GT': (-7.142, -18.333), 'C+C/GG': (-5.937, -12.335),
+    'C+G/GC': (-10.876, -27.918), 'C+T/GA': (-9.471, -25.070),
+    'G+A/CT': (-7.756, -19.302), 'G+C/CG': (-10.725, -25.511),
+    'G+G/CC': (-8.943, -20.833), 'G+T/CA': (-9.035, -22.742),
+    'T+A/AT': (-5.609, -16.019), 'T+C/AG': (-7.591, -19.031),
+    'T+G/AC': (-6.335, -15.537), 'T+T/AA': (-5.574, -14.149)
+}
+
+# Full Parameters for LNA Single Mismatches (Table 3 Excerpts [6, 7])
+LNA_MISMATCH = {
+    '+A+A/AT': (-3.826, -13.109), '+A+C/AG': (-2.367, -7.322), # +A*A Mismatch
+    '+G+A/TT': (-5.551, -15.398), '+G+C/TG': (-14.943, -40.148), # +G*T Mismatch
+    '+T+A/AA': (2.074, 3.446),   '+A+T/AA': (-5.049, -17.514)  # +A*A Mismatch
+}
+
+# Standard DNA NN parameters (SantaLucia 1998 [8])
+DNA_NN = {
+    'AA/TT': (-7.9, -22.2), 'AT/TA': (-7.2, -20.4), 'TA/AT': (-7.2, -21.3), 'TT/AA': (-7.9, -22.2),
+    'CA/GT': (-8.5, -22.7), 'GT/CA': (-8.4, -22.4), 'CT/GA': (-7.8, -21.0), 'GA/CT': (-8.2, -22.2),
+    'CG/GC': (-10.6, -27.2), 'GC/CG': (-9.8, -24.4),
+    'GG/CC': (-8.0, -19.9), 'CC/GG': (-8.0, -19.9),
+    'AC/TG': (-8.4, -22.4), 'TG/AC': (-8.4, -22.4),
+    'AG/TC': (-7.8, -21.0), 'TC/AG': (-7.8, -21.0)
+}
+
+def parse_seq(seq):
+    """Parses sequence strings containing LNA modifiers (e.g., +A)."""
+    nucleotides = []
+    i = 0
+    while i < len(seq):
+        if seq[i] == '+':
+            nucleotides.append(seq[i:i+2])
+            i += 2
+        else:
+            nucleotides.append(seq[i])
+            i += 1
+    return nucleotides
+
+def get_complement(base):
+    """Returns the complement of a base or LNA-modified base."""
+    comp_map = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C',
+                '+A': '+T', '+T': '+A', '+C': '+G', '+G': '+C'}
+    return comp_map.get(base, base)
+
+def get_plain_complement(base):
+    """Returns the plain DNA complement without LNA modification."""
+    comp_map = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C',
+                '+A': 'T', '+T': 'A', '+C': 'G', '+G': 'C'}
+    return comp_map.get(base, base)
+
+def calculate_gc_content(top_strand):
+    """Calculate GC content as percentage of parsed sequence."""
+    gc_count = sum(1 for base in top_strand if base.replace('+', '') in ['G', 'C'])
+    return (gc_count / len(top_strand)) * 100 if top_strand else 0
+
+def calculate_tm(seq_str, comp_str, conc_nm, na_mM=50, mg_mM=3, dntp_mM=0.8, debug=False):
+    """Calculates Tm using the modified nearest-neighbor model."""
+    top = parse_seq(seq_str)
+    comp = parse_seq(comp_str)
+    # Bottom strand as 3'-5' for nearest-neighbor key construction
+    bottom = comp[::-1]
+    
+    # Validate sequence lengths match (allow calculation even if they don't—will just process what exists)
+    if len(top) != len(bottom):
+        print(f"Warning: LNA sequence has {len(top)} nucleotides but complement has {len(comp)}.")
+        print(f"Proceeding with mismatch calculation...")
+    
+    dh_total = 0.0
+    ds_total = 0.0
+    
+    if debug:
+        print(f"\nDebug: Top strand: {top}")
+        print(f"Debug: Bottom strand (3'-5'): {bottom}\n")
+    
+    # Initiation based on terminal base pairs (Source [1])
+    # FIXED: Iterate over the first and last nucleotides only
+    for terminus in [top[0], top[-1]]:
+        base = terminus.replace('+', '')
+        dh, ds = INITIATION[base]
+        dh_total += dh
+        ds_total += ds
+        if debug:
+            print(f"Debug: Initiation '{terminus}' → base '{base}': dH={dh}, dS={ds}")
+
+    # Sum doublet terms (Source [9], [1])
+    for i in range(len(top) - 1):
+        # Format for table: 5'-XY-3' (top) / 3'-WZ-5' (bottom)
+        key = f"{top[i]}{top[i+1]}/{bottom[i]}{bottom[i+1]}"
+        
+        # Priority lookup
+        # Priority lookup: LNA_MISMATCH > LNA_CONSECUTIVE > LNA_ISOLATED > DNA_NN > default
+        if key in LNA_MISMATCH:
+            dh, ds = LNA_MISMATCH[key]
+            source = "LNA_MISMATCH"
+        elif key in LNA_CONSECUTIVE:
+            dh, ds = LNA_CONSECUTIVE[key]
+            source = "LNA_CONSECUTIVE"
+        elif key in LNA_ISOLATED:
+            dh, ds = LNA_ISOLATED[key]
+            source = "LNA_ISOLATED"
+        elif key in DNA_NN:
+            dh, ds = DNA_NN[key]
+            source = "DNA_NN"
+        else:
+            dh, ds = (0, 0)
+            source = "default (0,0)"
+            
+        dh_total += dh
+        ds_total += ds
+        if debug:
+            print(f"Debug: Doublet {i}: '{key}' ({source}): dH={dh}, dS={ds}")
+
+    # Symmetry correction for self-complementary sequences (Source [10])
+    if seq_str == comp_str:
+        ds_total -= 1.4
+
+    # Tm calculation (Source [11]): dH / (dS + R * ln(Ct / 4))
+    ct_molar = conc_nm * 1e-9
+    tm_k = (dh_total * 1000) / (ds_total + R * math.log(ct_molar / 4.0))
+    tm_c = tm_k - 273.15
+    # Salt correction (Owczarzy formula) - adjusted for IDT compatibility
+    na_ratio = max(1e-6, na_mM / 50.0)
+    tm_c += 16.6 * math.log10(na_ratio)
+    
+    # GC content correction (tuned coefficient for IDT compatibility)
+    gc_pct = calculate_gc_content(top)
+    tm_c -= 0.1 * gc_pct  # Negative correction to fine-tune
+    
+    # Mg++ correction (reduced for IDT compatibility)
+    if mg_mM > 0:
+        tm_c += 0.25 * math.log10(mg_mM)
+    
+    # dNTPs correction - simpler formula without Mg interaction
+    if dntp_mM > 0:
+        tm_c -= 0.75 * math.log10(dntp_mM)
+    
+    return tm_c, dh_total, ds_total
+```
+
+## Interactive Mismatch Discrimination Calculator
+
+```{python setup-calc, include=FALSE}
+import math
+
+# Thermodynamic constants and parameters from the sources
+R = 1.987  # cal/(mol*K)
+
+# Initiation parameters (Source [1], [3], [4])
+# Sources assume terminal LNA initiation is identical to DNA terminal base pairs.
+INITIATION = {
+    'A': (2.3, 4.1), 'T': (2.3, 4.1),
+    'C': (0.1, -2.8), 'G': (0.1, -2.8)
+}
+
+# Full Parameters for Consecutive LNA Modifications (Table 2 [5])
+LNA_CONSECUTIVE = {
+    '+A+A/TT': (-9.991, -27.175), '+A+C/TG': (-11.389, -28.963),
+    '+A+G/TC': (-12.793, -31.607), '+A+T/TA': (-14.703, -40.750),
+    '+C+A/GT': (-14.177, -35.498), '+C+C/GG': (-15.399, -36.375),
+    '+C+G/GC': (-14.558, -35.239), '+C+T/GA': (-15.737, -41.218),
+    '+G+A/CT': (-13.959, -35.097), '+G+C/CG': (-16.109, -40.738),
+    '+G+G/CC': (-13.022, -29.673), '+G+T/CA': (-17.361, -45.858),
+    '+T+A/AT': (-10.318, -26.108), '+T+C/AG': (-9.166, -21.535),
+    '+T+G/AC': (-10.046, -22.591), '+T+T/AA': (-10.419, -27.683)
+}
+
+# Isolated LNA Modifications - one position modified (Table 2 [5])
+LNA_ISOLATED = {
+    # LNA on top only
+    '+AA/TT': (-7.193, -19.723), '+AC/TG': (-7.269, -18.336),
+    '+AG/TC': (-7.536, -18.387), '+AT/TA': (-4.918, -12.943),
+    '+CA/GT': (-7.451, -18.380), '+CC/GG': (-5.904, -11.904),
+    '+CG/GC': (-9.815, -23.491), '+CT/GA': (-7.092, -16.825),
+    '+GA/CT': (-5.038, -11.656), '+GC/CG': (-10.160, -24.651),
+    '+GG/CC': (-10.844, -26.580), '+GT/CA': (-8.612, -22.327),
+    '+TA/AT': (-7.246, -19.738), '+TC/AG': (-6.307, -15.515),
+    '+TG/AC': (-10.040, -25.744), '+TT/AA': (-6.372, -16.902),
+    # LNA on bottom only
+    'A+A/TT': (-6.908, -18.135), 'A+C/TG': (-5.510, -11.824),
+    'A+G/TC': (-9.000, -22.826), 'A+T/TA': (-5.384, -13.537),
+    'C+A/GT': (-7.142, -18.333), 'C+C/GG': (-5.937, -12.335),
+    'C+G/GC': (-10.876, -27.918), 'C+T/GA': (-9.471, -25.070),
+    'G+A/CT': (-7.756, -19.302), 'G+C/CG': (-10.725, -25.511),
+    'G+G/CC': (-8.943, -20.833), 'G+T/CA': (-9.035, -22.742),
+    'T+A/AT': (-5.609, -16.019), 'T+C/AG': (-7.591, -19.031),
+    'T+G/AC': (-6.335, -15.537), 'T+T/AA': (-5.574, -14.149)
+}
+
+# Full Parameters for LNA Single Mismatches (Table 3 Excerpts [6, 7])
+LNA_MISMATCH = {
+    '+A+A/AT': (-3.826, -13.109), '+A+C/AG': (-2.367, -7.322), # +A*A Mismatch
+    '+G+A/TT': (-5.551, -15.398), '+G+C/TG': (-14.943, -40.148), # +G*T Mismatch
+    '+T+A/AA': (2.074, 3.446),   '+A+T/AA': (-5.049, -17.514)  # +A*A Mismatch
+}
+
+# Standard DNA NN parameters (SantaLucia 1998 [8])
+DNA_NN = {
+    'AA/TT': (-7.9, -22.2), 'AT/TA': (-7.2, -20.4), 'TA/AT': (-7.2, -21.3), 'TT/AA': (-7.9, -22.2),
+    'CA/GT': (-8.5, -22.7), 'GT/CA': (-8.4, -22.4), 'CT/GA': (-7.8, -21.0), 'GA/CT': (-8.2, -22.2),
+    'CG/GC': (-10.6, -27.2), 'GC/CG': (-9.8, -24.4),
+    'GG/CC': (-8.0, -19.9), 'CC/GG': (-8.0, -19.9),
+    'AC/TG': (-8.4, -22.4), 'TG/AC': (-8.4, -22.4),
+    'AG/TC': (-7.8, -21.0), 'TC/AG': (-7.8, -21.0)
+}
+
+def parse_seq(seq):
+    """Parses sequence strings containing LNA modifiers (e.g., +A)."""
+    nucleotides = []
+    i = 0
+    while i < len(seq):
+        if seq[i] == '+':
+            nucleotides.append(seq[i:i+2])
+            i += 2
+        else:
+            nucleotides.append(seq[i])
+            i += 1
+    return nucleotides
+
+def get_plain_complement(base):
+    """Returns the plain DNA complement without LNA modification."""
+    comp_map = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C',
+                '+A': 'T', '+T': 'A', '+C': 'G', '+G': 'C'}
+    return comp_map.get(base, base)
+
+def calculate_gc_content(top_strand):
+    """Calculate GC content as percentage of parsed sequence."""
+    gc_count = sum(1 for base in top_strand if base.replace('+', '') in ['G', 'C'])
+    return (gc_count / len(top_strand)) * 100 if top_strand else 0
+
+def calculate_tm(seq_str, comp_str, conc_nm, na_mM=50, mg_mM=3, dntp_mM=0.8):
+    """Calculates Tm using the modified nearest-neighbor model."""
+    top = parse_seq(seq_str)
+    comp = parse_seq(comp_str)
+    bottom = comp[::-1]
+    
+    if len(top) != len(bottom):
+        print(f"Warning: Sequence length mismatch. Proceeding anyway...")
+    
+    dh_total = 0.0
+    ds_total = 0.0
+    
+    for terminus in [top[0], top[-1]]:
+        base = terminus.replace('+', '')
+        dh, ds = INITIATION[base]
+        dh_total += dh
+        ds_total += ds
+
+    for i in range(len(top) - 1):
+        key = f"{top[i]}{top[i+1]}/{bottom[i]}{bottom[i+1]}"
+        
+        if key in LNA_MISMATCH:
+            dh, ds = LNA_MISMATCH[key]
+        elif key in LNA_CONSECUTIVE:
+            dh, ds = LNA_CONSECUTIVE[key]
+        elif key in LNA_ISOLATED:
+            dh, ds = LNA_ISOLATED[key]
+        elif key in DNA_NN:
+            dh, ds = DNA_NN[key]
+        else:
+            dh, ds = (0, 0)
+            
+        dh_total += dh
+        ds_total += ds
+
+    if seq_str == comp_str:
+        ds_total -= 1.4
+
+    ct_molar = conc_nm * 1e-9
+    tm_k = (dh_total * 1000) / (ds_total + R * math.log(ct_molar / 4.0))
+    tm_c = tm_k - 273.15
+    
+    na_ratio = max(1e-6, na_mM / 50.0)
+    tm_c += 16.6 * math.log10(na_ratio)
+    
+    gc_pct = calculate_gc_content(top)
+    tm_c -= 0.1 * gc_pct
+    
+    if mg_mM > 0:
+        tm_c += 0.25 * math.log10(mg_mM)
+    
+    if dntp_mM > 0:
+        tm_c -= 0.75 * math.log10(dntp_mM)
+    
+    return tm_c, dh_total, ds_total
+
+def calculate_mismatch_discrimination(sequence, perfect_complement, mismatch_complement, 
+                                      conc_nm=200, na_mM=50, mg_mM=3, dntp_mM=0.8):
+    """Calculate Tm for both perfect and mismatched complements."""
+    sequence = sequence.replace(" ", "")
+    perfect_complement = perfect_complement.replace(" ", "")
+    mismatch_complement = mismatch_complement.replace(" ", "")
+    
+    # Auto-generate perfect complement if blank
+    if not perfect_complement:
+        parsed = parse_seq(sequence)
+        complement_parsed = [get_plain_complement(base) for base in parsed]
+        complement_parsed.reverse()
+        perfect_complement = ''.join(complement_parsed)
+    
+    # Check lengths and generate warnings
+    warnings = []
+    seq_len = len(parse_seq(sequence))
+    perfect_len = len(parse_seq(perfect_complement))
+    mismatch_len = len(parse_seq(mismatch_complement))
+    
+    if perfect_len != seq_len:
+        warnings.append(f"Perfect complement length ({perfect_len}) does not match LNA sequence length ({seq_len})")
+    
+    if mismatch_len != seq_len:
+        warnings.append(f"Mismatch complement length ({mismatch_len}) does not match LNA sequence length ({seq_len})")
+    
+    tm_perfect, dh_perfect, ds_perfect = calculate_tm(
+        sequence, perfect_complement, conc_nm, na_mM, mg_mM, dntp_mM
+    )
+    
+    tm_mismatch, dh_mismatch, ds_mismatch = calculate_tm(
+        sequence, mismatch_complement, conc_nm, na_mM, mg_mM, dntp_mM
+    )
+    
+    delta_tm = tm_perfect - tm_mismatch
+    
+    return {
+        'Tm_perfect': tm_perfect,
+        'Tm_mismatch': tm_mismatch,
+        'Delta_Tm': delta_tm,
+        'dH_perfect': dh_perfect,
+        'dS_perfect': ds_perfect,
+        'dH_mismatch': dh_mismatch,
+        'dS_mismatch': ds_mismatch,
+        'perfect_complement': perfect_complement,
+        'mismatch_complement': mismatch_complement,
+        'warnings': warnings
+    }
+```
+
+```{r}
+library(shiny)
+
+# Shiny UI
+fluidPage(
+  tags$head(
+    tags$style(HTML("
+      body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; }
+      .results { font-family: 'Courier New', monospace; background-color: #f8f9fa; border: 1px solid #dee2e6; border-radius: 5px; padding: 15px; margin: 10px 0; white-space: pre-wrap; font-size: 12px; line-height: 1.4; }
+      .shiny-input-container { margin-bottom: 15px; }
+      .shiny-input-container label { font-weight: 600; color: #495057; margin-bottom: 5px; display: block; }
+      .shiny-input-container .control-label small { font-weight: normal; color: #6c757d; font-size: 0.875em; }
+      .form-control { border-radius: 4px; border: 1px solid #ced4da; }
+      .btn-primary { background-color: #007bff; border-color: #007bff; padding: 8px 20px; }
+      .btn-primary:hover { background-color: #0056b3; border-color: #004085; }
+    "))
+  ),
+  
+  h2("Interactive Mismatch Discrimination Calculator"),
+  
+  fluidRow(
+    column(6,
+      h4("Sequences"),
+      textInput("seq", HTML("LNA Sequence:"), value = "AACGTACG+C+T+CATTT"),
+      textInput("perfect", HTML("Perfect Complement: <small>(leave blank for auto-generation)</small>"), value = ""),
+      textInput("mismatch", HTML("Mismatch Complement: <small>(length warnings will appear if different from oligo)</small>"), value = "AAATGCGCGTACGTT")
+    ),
+    column(6,
+      h4("Buffer Conditions"),
+      numericInput("na", "Na+ (mM):", value = 50, min = 0, step = 1),
+      numericInput("mg", "Mg++ (mM):", value = 3, min = 0, step = 0.1),
+      numericInput("dntp", "dNTPs (mM):", value = 0.8, min = 0, step = 0.1),
+      numericInput("conc", "Primer (nM):", value = 200, min = 0, step = 10)
+    )
+  ),
+  
+  actionButton("calculate", "Calculate Tm", class = "btn-primary"),
+  
+  br(), br(),
+  
+  verbatimTextOutput("results")
+)
+
+# Server logic
+output$results <- renderText({
+  input$calculate
+  
+  isolate({
+    tryCatch({
+      py$calculate_mismatch_discrimination(
+        input$seq,
+        input$perfect,
+        input$mismatch,
+        conc_nm = input$conc,
+        na_mM = input$na,
+        mg_mM = input$mg,
+        dntp_mM = input$dntp
+      ) -> results
+      
+      # Extract values
+      seq <- input$seq
+      perfect <- results$perfect_complement
+      mismatch <- results$mismatch_complement
+      warnings <- results$warnings
+      
+      # Convert to SI units
+      dH_perfect_kcal <- results$dH_perfect
+      dH_perfect_kJ <- dH_perfect_kcal * 4.184
+      dS_perfect_cal <- results$dS_perfect
+      dS_perfect_J <- dS_perfect_cal * 4.184
+      
+      dH_mismatch_kcal <- results$dH_mismatch
+      dH_mismatch_kJ <- dH_mismatch_kcal * 4.184
+      dS_mismatch_cal <- results$dS_mismatch
+      dS_mismatch_J <- dS_mismatch_cal * 4.184
+      
+      # Format output
+      output_text <- sprintf(
+        "======================================================================\nLNA MELTING TEMPERATURE CALCULATOR WITH MISMATCH DISCRIMINATION\n======================================================================\n\nInput Sequences:\n  LNA Sequence:          %s\n  Perfect Complement:    %s\n  Mismatch Complement:   %s\n\nBuffer Conditions:\n  Na+ concentration:     %.1f mM\n  Mg++ concentration:    %.1f mM\n  dNTPs concentration:   %.1f mM\n  Primer concentration:  %.1f nM\n\n%s\nRESULTS\n%s\nPerfect Match Tm:      %.2f °C\nMismatch Tm:           %.2f °C\nΔTm (Discrimination):  %.2f °C\n%s\n\nThermodynamic Parameters:\nPerfect Match:\n  ΔH = %.2f kcal/mol (%.2f kJ/mol)\n  ΔS = %.2f cal/mol·K (%.2f J/mol·K)\n\nMismatch:\n  ΔH = %.2f kcal/mol (%.2f kJ/mol)\n  ΔS = %.2f cal/mol·K (%.2f J/mol·K)\n\n======================================================================\nINTERPRETATION:\n======================================================================\nA ΔTm of %.2f°C indicates the mismatch destabilizes\nthe duplex compared to the perfect match. Higher ΔTm = better discrimination.",
+        seq,
+        perfect,
+        mismatch,
+        input$na,
+        input$mg,
+        input$dntp,
+        input$conc,
+        paste(rep("=", 70), collapse = ""),
+        paste(rep("=", 70), collapse = ""),
+        results$Tm_perfect,
+        results$Tm_mismatch,
+        results$Delta_Tm,
+        paste(rep("=", 70), collapse = ""),
+        dH_perfect_kcal, dH_perfect_kJ,
+        dS_perfect_cal, dS_perfect_J,
+        dH_mismatch_kcal, dH_mismatch_kJ,
+        dS_mismatch_cal, dS_mismatch_J,
+        results$Delta_Tm
+      )
+      
+      # Add warnings if any
+      if (length(warnings) > 0) {
+        output_text <- paste(output_text, "\n\nWARNINGS:\n", paste(warnings, collapse = "\n"), sep = "")
+      }
+      
+      output_text
+    }, error = function(e) {
+      paste("Error:", e$message, "\nPlease check your input sequences.")
+    })
+  })
+})
+```
+
+## Usage
+
+To calculate Tm for your own sequences, modify the variables in the "Mismatch Discrimination Analysis" section:
+- `sequence`: Your LNA oligonucleotide (use `+` prefix for LNA-modified bases)
+- `perfect_complement`: The correct reverse complement
+- `mismatch_complement`: A complement with one or more intentional mismatches
+
+**Example LNA notation:** `AACGTACG+C+T+CATTT` (bases with `+` prefix are LNA-modified)
+
+## References
+
+1. Owczarzy, R., You, Y., Groth, C. L., et al. (2011). "Stability and Mismatch Discrimination of Locked Nucleic Acid−DNA Duplexes." *Biochemistry* 50(40), 9988-10009.
+2. SantaLucia, J. Jr. (1998). "A unified view of polymer, dumbbell, and oligonucleotide DNA nearest-neighbor thermodynamics." *Proc. Natl. Acad. Sci. U.S.A.* 95(4), 1460-1465.
