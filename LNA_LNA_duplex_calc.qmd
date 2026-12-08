@@ -10,3 +10,443 @@ execute:
 ---
 
 
+This calculator accepts a DNA oligonucleotide written 5' to 3'. Prefix an
+individual base with `+` to mark it as an LNA. For example, `AC+GTA` means
+that the third base is LNA-G and that the complementary base is treated as
+LNA-C. The complementary strand is generated automatically.
+
+The thermodynamic model is based on the extended single-base thermodynamic
+(SBT) model described by Fakhfakh et al. (2015), including the paper's
+whole-dataset LNA hyperstabilization coefficients. Ionic corrections use the
+Owczarzy et al. (2008) mixed monovalent/divalent-ion correction used by
+IDT-related oligonucleotide calculators.
+
+## Inputs
+
+<div class="controls">
+  <div class="control-section">
+    <label for="sequence"><strong>Oligonucleotide, 5' to 3'</strong></label>
+    <input id="sequence" type="text" value="AACGTACG+C+T+CATTT" spellcheck="false">
+    <small>Use A, C, G, T, and +A, +C, +G, or +T. Spaces are ignored.</small>
+  </div>
+
+  <div class="control-grid">
+    <div class="control-section">
+      <label for="targetType"><strong>Target type</strong></label>
+      <select id="targetType">
+        <option value="DNA" selected>DNA</option>
+        <option value="RNA" disabled>RNA (not supported by this paper's model)</option>
+      </select>
+    </div>
+    <div class="control-section">
+      <label for="duplexType"><strong>Complement type</strong></label>
+      <select id="duplexType">
+        <option value="lna-dna" selected>LNA-containing strand + DNA complement</option>
+        <option value="lna-lna">LNA-containing strand + LNA complement</option>
+      </select>
+    </div>
+    <div class="control-section">
+      <label for="preset"><strong>Parameter preset</strong></label>
+      <select id="preset">
+        <option value="idt" selected>IDT OligoAnalyzer standard defaults</option>
+        <option value="qpcr">IDT qPCR preset</option>
+        <option value="custom">Custom</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="control-grid">
+    <div class="control-section">
+      <label for="oligoConc">Oligo concentration (µM)</label>
+      <input id="oligoConc" type="number" value="0.25" min="0.000001" step="0.001">
+    </div>
+    <div class="control-section">
+      <label for="naConc">Na<sup>+</sup> concentration (mM)</label>
+      <input id="naConc" type="number" value="50" min="0" step="0.1">
+    </div>
+    <div class="control-section">
+      <label for="mgConc">Mg<sup>2+</sup> concentration (mM)</label>
+      <input id="mgConc" type="number" value="0" min="0" step="0.1">
+    </div>
+    <div class="control-section">
+      <label for="dntpConc">dNTP concentration (mM)</label>
+      <input id="dntpConc" type="number" value="0" min="0" step="0.1">
+    </div>
+  </div>
+
+  <button id="calculate">Calculate T<sub>m</sub></button>
+</div>
+
+<div id="error" class="error" hidden></div>
+<div id="results" hidden></div>
+
+## Model notes
+
+- The paper's LNA nearest-neighbor data are available for the LNA substitution
+  patterns represented in its standard SBT model. The code reports an error if
+  an unsupported LNA stack is entered rather than silently substituting zero.
+- The paper's whole-dataset hyperstabilization values are used for LNA:LNA
+  duplexes. They are not applied to an LNA:DNA duplex.
+- IDT's proprietary implementation and calibration are not public. Therefore,
+  this should be treated as a research estimate, not as a guarantee that every
+  result will exactly equal IDT OligoAnalyzer.
+
+<style>
+  .controls { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 8px; padding: 1rem; max-width: 850px; }
+  .control-section { margin-bottom: .8rem; }
+  .control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .8rem; }
+  label { display: block; margin-bottom: .25rem; }
+  input, select { width: 100%; box-sizing: border-box; padding: .45rem; border: 1px solid #8c959f; border-radius: 5px; background: white; }
+  small { color: #57606a; }
+  button { margin-top: .3rem; padding: .55rem 1rem; border: 0; border-radius: 5px; color: white; background: #0969da; cursor: pointer; font-weight: 600; }
+  button:hover { background: #0757b5; }
+  .error { margin-top: 1rem; padding: .8rem; color: #82071e; background: #ffebe9; border-left: 4px solid #cf222e; border-radius: 4px; }
+  .result-card { margin-top: 1rem; padding: 1rem; border: 1px solid #d0d7de; border-radius: 8px; max-width: 850px; }
+  .tm { font-size: 2rem; font-weight: 700; color: #0969da; }
+  .sequence { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  table { border-collapse: collapse; margin-top: .8rem; }
+  th, td { border: 1px solid #d0d7de; padding: .35rem .55rem; text-align: left; }
+  th { background: #f6f8fa; }
+</style>
+
+<script>
+const R = 1.98720425864083;                 // cal mol^-1 K^-1
+const TREF = 326.15;                        // 53 °C, paper's reference temperature
+const DCP_PER_BP = 42.0;                    // cal mol^-1 K^-1 bp^-1
+const KA_MG_DNTP = 3.0e4;                   // M^-1, Mg-dNTP binding approximation
+
+// SantaLucia unified DNA nearest-neighbor parameters.
+// Values are ΔH (kcal mol^-1) and ΔS (cal mol^-1 K^-1).
+const DNA_NN = {
+  "AA/TT": [-7.9, -22.2], "AT/TA": [-7.2, -20.4],
+  "TA/AT": [-7.2, -21.3], "TT/AA": [-7.9, -22.2],
+  "CA/GT": [-8.5, -22.7], "GT/CA": [-8.4, -22.4],
+  "CT/GA": [-7.8, -21.0], "GA/CT": [-8.2, -22.2],
+  "CG/GC": [-10.6, -27.2], "GC/CG": [-9.8, -24.4],
+  "GG/CC": [-8.0, -19.9], "CC/GG": [-8.0, -19.9],
+  "AC/TG": [-8.4, -22.4], "TG/AC": [-8.4, -22.4],
+  "AG/TC": [-7.8, -21.0], "TC/AG": [-7.8, -21.0]
+};
+
+// LNA substitution stacks used by the standard SBT portion of the paper's model.
+// These are ΔH and ΔS for the complete modified stack, not increments.
+const LNA_CONSECUTIVE = {
+  "+A+A/TT": [-9.991, -27.175], "+A+C/TG": [-11.389, -28.963],
+  "+A+G/TC": [-12.793, -31.607], "+A+T/TA": [-14.703, -40.750],
+  "+C+A/GT": [-14.177, -35.498], "+C+C/GG": [-15.399, -36.375],
+  "+C+G/GC": [-14.558, -35.239], "+C+T/GA": [-15.737, -41.218],
+  "+G+A/CT": [-13.959, -35.097], "+G+C/CG": [-16.109, -40.738],
+  "+G+G/CC": [-13.022, -29.673], "+G+T/CA": [-17.361, -45.858],
+  "+T+A/AT": [-10.318, -26.108], "+T+C/AG": [-9.166, -21.535],
+  "+T+G/AC": [-10.046, -22.591], "+T+T/AA": [-10.419, -27.683]
+};
+
+const LNA_ISOLATED = {
+  "+AA/TT": [-7.193, -19.723], "+AC/TG": [-7.269, -18.336],
+  "+AG/TC": [-7.536, -18.387], "+AT/TA": [-4.918, -12.943],
+  "+CA/GT": [-7.451, -18.380], "+CC/GG": [-5.904, -11.904],
+  "+CG/GC": [-9.815, -23.491], "+CT/GA": [-7.092, -16.825],
+  "+GA/CT": [-5.038, -11.656], "+GC/CG": [-10.160, -24.651],
+  "+GG/CC": [-10.844, -26.580], "+GT/CA": [-8.612, -22.327],
+  "+TA/AT": [-7.246, -19.738], "+TC/AG": [-6.307, -15.515],
+  "+TG/AC": [-10.040, -25.744], "+TT/AA": [-6.372, -16.902],
+  "A+A/TT": [-6.908, -18.135], "A+C/TG": [-5.510, -11.824],
+  "A+G/TC": [-9.000, -22.826], "A+T/TA": [-5.384, -13.537],
+  "C+A/GT": [-7.142, -18.333], "C+C/GG": [-5.937, -12.335],
+  "C+G/GC": [-10.876, -27.918], "C+T/GA": [-9.471, -25.070],
+  "G+A/CT": [-7.756, -19.302], "G+C/CG": [-10.725, -25.511],
+  "G+G/CC": [-8.943, -20.833], "G+T/CA": [-9.035, -22.742],
+  "T+A/AT": [-5.609, -16.019], "T+C/AG": [-7.591, -19.031],
+  "T+G/AC": [-6.335, -15.537], "T+T/AA": [-5.574, -14.149]
+};
+
+// Whole-dataset values from Table 4 of Fakhfakh et al. (kcal mol^-1).
+const HYPER = {"-4": 0.10, "-3": 0.35, "-2": 0.64, "-1": 0.54,
+               "0": 0.22, "1": -0.06, "2": -0.23, "3": -0.12};
+
+const COMP = {A: "T", T: "A", C: "G", G: "C"};
+
+function parseSequence(raw) {
+  const text = raw.replace(/[\s5'3′-]/g, "").toUpperCase();
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    let token;
+    if (text[i] === "+") {
+      if (i + 1 >= text.length || !COMP[text[i + 1]]) {
+        throw new Error("Every + must be immediately followed by A, C, G, or T.");
+      }
+      token = "+" + text[++i];
+    } else {
+      if (!COMP[text[i]]) throw new Error(`Invalid sequence character: ${text[i]}`);
+      token = text[i];
+    }
+    out.push(token);
+  }
+  if (out.length < 2) throw new Error("Enter at least two bases.");
+  return out;
+}
+
+function base(token) { return token.replace("+", ""); }
+function isLna(token) { return token.startsWith("+"); }
+function stripLna(token) { return base(token); }
+function complementToken(token) { return (isLna(token) ? "+" : "") + COMP[base(token)]; }
+
+function complement5to3(top, preserveLna = true) {
+  return top.slice().reverse().map(token => {
+    const complement = COMP[base(token)];
+    return preserveLna && isLna(token) ? "+" + complement : complement;
+  });
+}
+
+function pairKey(topPair, bottomPair) {
+  return `${topPair.join("")}/${bottomPair.join("")}`;
+}
+
+function dnaStack(topPair, bottomPair) {
+  const key = pairKey(topPair.map(stripLna), bottomPair.map(stripLna));
+  if (!(key in DNA_NN)) throw new Error(`Unsupported DNA nearest-neighbor stack: ${key}`);
+  return DNA_NN[key];
+}
+
+// Reverse-complement a stack so that an LNA on the bottom strand is represented
+// as an LNA on the top strand, matching the orientation of the paper's tables.
+function orientBottomLnaAsTop(topPair, bottomPair) {
+  return [
+    bottomPair.slice().reverse().map(complementToken),
+    topPair.slice().reverse().map(complementToken)
+  ];
+}
+
+function modifiedTopStack(topPair, bottomPair) {
+  const key = pairKey(topPair, bottomPair.map(stripLna));
+  if (key in LNA_CONSECUTIVE) return LNA_CONSECUTIVE[key];
+  if (key in LNA_ISOLATED) return LNA_ISOLATED[key];
+  throw new Error(`The paper's LNA table does not contain stack ${key}.`);
+}
+
+function singleStrandLnaDelta(topPair, bottomPair, strand) {
+  const top = topPair.map(stripLna);
+  const bottom = bottomPair.map(stripLna);
+  let modified;
+  if (strand === "top") {
+    modified = modifiedTopStack(topPair, bottom);
+  } else {
+    const oriented = orientBottomLnaAsTop(top, bottomPair);
+    modified = modifiedTopStack(oriented[0], oriented[1]);
+  }
+  const dna = dnaStack(top, bottom);
+  return [modified[0] - dna[0], modified[1] - dna[1]];
+}
+
+function stackLnaDelta(topPair, bottomPair) {
+  const topHas = topPair.some(isLna);
+  const bottomHas = bottomPair.some(isLna);
+  if (!topHas && !bottomHas) return [0, 0];
+  let dh = 0, ds = 0;
+  // The paper's LNA:LNA model is built from the two single-strand SBT
+  // increments plus a separate hyperstabilization contribution.
+  if (topHas) {
+    const d = singleStrandLnaDelta(topPair, bottomPair, "top");
+    dh += d[0]; ds += d[1];
+  }
+  if (bottomHas) {
+    const d = singleStrandLnaDelta(topPair, bottomPair, "bottom");
+    dh += d[0]; ds += d[1];
+  }
+  return [dh, ds];
+}
+
+function thermoAtTemperature(top, bottom, tempK) {
+  const dna = {dh: 0.2, ds: -5.7};
+  let lnaDh = 0, lnaDs = 0;
+  for (let i = 0; i < top.length - 1; i++) {
+    const d = dnaStack(top.slice(i, i + 2), bottom.slice(i, i + 2));
+    dna.dh += d[0]; dna.ds += d[1];
+    const lna = stackLnaDelta(top.slice(i, i + 2), bottom.slice(i, i + 2));
+    lnaDh += lna[0]; lnaDs += lna[1];
+  }
+
+  // SantaLucia terminal corrections. The LNA model in the paper uses the
+  // nearest-neighbor substitution terms; terminal corrections remain DNA-like.
+  for (const token of [top[0], top[top.length - 1]]) {
+    if (["A", "T"].includes(base(token))) {
+      dna.dh += 2.2; dna.ds += 6.9;
+    }
+  }
+
+  const symmetric = top.map(base).join("") === complement5to3(top).map(base).join("");
+  if (symmetric) dna.ds -= 1.4;
+
+  const cp = DCP_PER_BP * top.length;
+  return {
+    dh: dna.dh + cp * (tempK - TREF) / 1000 + lnaDh,
+    ds: dna.ds + cp * Math.log(tempK / TREF) + lnaDs,
+    lnaDh, lnaDs, cp, symmetric
+  };
+}
+
+function hyperstabilization(top, bottom) {
+  const topLna = top.map((x, i) => isLna(x) ? i : null).filter(x => x !== null);
+  const bottomLna = bottom.map((x, i) => isLna(x) ? i : null).filter(x => x !== null);
+  let total = 0;
+  for (const i of topLna) {
+    for (const k of bottomLna) {
+      const j = k - i;
+      if (j in HYPER) total += HYPER[j];
+    }
+  }
+  return total;
+}
+
+function solveTmAtOneM(top, bottom, oligoConcUm) {
+  const ct = oligoConcUm * 1e-6;
+  const concentrationTerm = R * Math.log(ct / 4.0);
+  const hyper = hyperstabilization(top, bottom);
+  let tempK = 330;
+  for (let iter = 0; iter < 100; iter++) {
+    const thermo = thermoAtTemperature(top, bottom, tempK);
+    // The paper expresses hyperstabilization as an energetic stabilization.
+    // With signed DNA ΔH/ΔS values, it is represented here as a negative
+    // melting free-energy increment, which raises the melting temperature.
+    const next = (thermo.dh - hyper) * 1000 / (thermo.ds + concentrationTerm);
+    if (!Number.isFinite(next)) throw new Error("Could not solve the thermodynamic equation.");
+    if (Math.abs(next - tempK) < 1e-8) break;
+    tempK = next;
+  }
+  return {tempK, hyper, thermo: thermoAtTemperature(top, bottom, tempK)};
+}
+
+function freeMg(mgM, dntpM) {
+  if (mgM <= 0) return 0;
+  const a = KA_MG_DNTP * (dntpM - mgM) + 1;
+  return Math.max(0, (-a + Math.sqrt(a * a + 4 * KA_MG_DNTP * mgM)) / (2 * KA_MG_DNTP));
+}
+
+function saltCorrection(top, naMm, mgMm, dntpMm) {
+  const mon = Math.max(naMm, 0) * 1e-3;
+  const mg = freeMg(Math.max(mgMm, 0) * 1e-3, Math.max(dntpMm, 0) * 1e-3);
+  const n = top.length;
+  const gc = top.filter(x => ["G", "C"].includes(base(x))).length / n;
+  if (mon <= 0 && mg <= 0) throw new Error("Na+ or Mg2+ must be greater than zero.");
+  if (mg <= 0 || mon <= 0) {
+    if (mon <= 0) throw new Error("A positive Na+ concentration is required when Mg2+ is zero.");
+    const lnMon = Math.log(mon);
+    return (4.29 * gc - 3.95) * 1e-5 * lnMon + 9.40e-6 * lnMon * lnMon;
+  }
+
+  const ratio = Math.sqrt(mg) / mon;
+  if (ratio < 0.22) {
+    const lnMon = Math.log(mon);
+    return (4.29 * gc - 3.95) * 1e-5 * lnMon + 9.40e-6 * lnMon * lnMon;
+  }
+
+  let a = 3.92e-5, b = -9.11e-6, c = 6.26e-5;
+  let d = 1.42e-5, e = -4.82e-4, f = 5.25e-4, g = 8.31e-5;
+  const lnMg = Math.log(mg);
+  if (ratio < 6) {
+    const lnMon = Math.log(mon);
+    a = 3.92e-5 * (0.843 - 0.352 * Math.sqrt(mon) * lnMon);
+    d = 1.42e-5 * (1.279 - 4.03e-3 * lnMon - 8.03e-3 * lnMon * lnMon);
+    g = 8.31e-5 * (0.486 - 0.258 * lnMon + 5.25e-3 * Math.pow(lnMon, 3));
+  }
+  return a + b * lnMg + gc * (c + d * lnMg) +
+    (e + f * lnMg + g * lnMg * lnMg) / (2 * (n - 1));
+}
+
+function calculate(sequence, oligoUm, naMm, mgMm, dntpMm, duplexType = "lna-dna") {
+  const top = parseSequence(sequence);
+  // bottom5to3 is the displayed complementary strand. bottomAligned is the
+  // same strand written 3' to 5' so its positions line up with top for stack
+  // calculations.
+  const preserveLna = duplexType === "lna-lna";
+  const bottom5to3 = complement5to3(top, preserveLna);
+  const bottom = bottom5to3.slice().reverse();
+  const oneM = solveTmAtOneM(top, bottom, oligoUm);
+  const correction = saltCorrection(top, naMm, mgMm, dntpMm);
+  const tmK = 1 / (1 / oneM.tempK + correction);
+  const gc = 100 * top.filter(x => ["G", "C"].includes(base(x))).length / top.length;
+  return {
+    top, bottom, bottom5to3, tmC: tmK - 273.15, oneMTempC: oneM.tempK - 273.15,
+    correction, gc, lnaCount: top.filter(isLna).length,
+    hyper: oneM.hyper, thermo: oneM.thermo,
+    freeMgMm: freeMg(mgMm * 1e-3, dntpMm * 1e-3) * 1e3
+  };
+}
+
+function setPreset(value) {
+  const fields = {
+    idt: ["0.25", "50", "0", "0"],
+    qpcr: ["0.20", "50", "3", "0.8"]
+  };
+  if (value in fields) {
+    ["oligoConc", "naConc", "mgConc", "dntpConc"].forEach((id, i) => {
+      document.getElementById(id).value = fields[value][i];
+    });
+  }
+}
+
+function fmt(value, digits = 2) {
+  return Number(value).toFixed(digits);
+}
+
+function render() {
+  const error = document.getElementById("error");
+  const results = document.getElementById("results");
+  error.hidden = true; results.hidden = true;
+  try {
+    const sequence = document.getElementById("sequence").value;
+    const oligo = Number(document.getElementById("oligoConc").value);
+    const na = Number(document.getElementById("naConc").value);
+    const mg = Number(document.getElementById("mgConc").value);
+    const dntp = Number(document.getElementById("dntpConc").value);
+    if (![oligo, na, mg, dntp].every(Number.isFinite) || oligo <= 0 || na < 0 || mg < 0 || dntp < 0) {
+      throw new Error("Enter valid nonnegative concentrations and a positive oligo concentration.");
+    }
+    const duplexType = document.getElementById("duplexType").value;
+    const r = calculate(sequence, oligo, na, mg, dntp, duplexType);
+    const topText = r.top.join("");
+    const bottomText = r.bottom5to3.join("");
+    results.innerHTML = `
+      <div class="result-card">
+        <div>Predicted melting temperature</div>
+        <div class="tm">${fmt(r.tmC)} °C</div>
+        <table>
+          <tr><th>Property</th><th>Value</th></tr>
+          <tr><td>Oligo length</td><td>${r.top.length} bases</td></tr>
+          <tr><td>GC content</td><td>${fmt(r.gc)}%</td></tr>
+          <tr><td>LNA bases</td><td>${r.lnaCount}</td></tr>
+          <tr><td>Generated complement, 5' to 3'</td><td class="sequence">${bottomText}</td></tr>
+          <tr><td>Free Mg<sup>2+</sup> after dNTP binding</td><td>${fmt(r.freeMgMm)} mM</td></tr>
+          <tr><td>LNA hyperstabilization term</td><td>${fmt(r.hyper, 3)} kcal mol<sup>-1</sup></td></tr>
+        </table>
+        <p><strong>Input:</strong> <span class="sequence">${topText}</span></p>
+        <p><strong>Note:</strong> The result is a model estimate. Exact IDT values may differ because IDT's complete calibration and LNA implementation are proprietary.</p>
+      </div>`;
+    results.hidden = false;
+  } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+  }
+}
+
+document.getElementById("preset").addEventListener("change", e => {
+  setPreset(e.target.value);
+  if (e.target.value !== "custom") render();
+});
+document.getElementById("calculate").addEventListener("click", render);
+document.querySelectorAll("input").forEach(x => x.addEventListener("keydown", e => {
+  if (e.key === "Enter") render();
+}));
+render();
+</script>
+
+## References
+
+Fakhfakh K, Marais O, Cheng XBJ, Real Castan J, Hughesman CB, Haynes C.
+*Molecular Thermodynamics of LNA:LNA Base Pairs and the Hyperstabilizing Effect
+of 5'-Proximal LNA:DNA Base Pairs.* AIChE Journal. 2015;61:2711-2731.
+doi: [10.1002/aic.14916](https://doi.org/10.1002/aic.14916).
+
+Owczarzy R, Moreira BG, You Y, Behlke MA, Walder JA. *Predicting stability of
+DNA duplexes in solutions containing magnesium and monovalent cations.*
+Biochemistry. 2008;47:5336-5353.
