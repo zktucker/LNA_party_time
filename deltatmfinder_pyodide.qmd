@@ -1,0 +1,116 @@
+---
+title: "deltaTmFinder Python Preview"
+subtitle: "Browser-based mismatch discrimination using Pyodide"
+format:
+  html:
+    toc: false
+execute:
+  enabled: false
+---
+
+<!-- Keep this as a separate preview until the Python version is ready to replace the current page. -->
+
+[Current deltaTmFinder](./deltatmfinder.html) | [LNA Duplex Calculator](./LNA_LNA_duplex_calc.html)
+
+This preview reproduces deltaTmFinder's modified Santa Lucia nearest-neighbor
+mismatch calculation. Thermodynamic parameters, sequence parsing, Tm, and ΔTm
+are calculated by Python running in your browser through Pyodide.
+
+## Calculator
+
+```{=html}
+<style>
+  body { font-family: Arial, sans-serif; max-width: 1000px; margin: 0 auto; padding: 20px; background: #f5f5f5; }
+  h1, h2, h3 { color: #333; }
+  #title-block-header .title { font-size: 2em; }
+  #title-block-header .subtitle { color: #666; font-style: italic; margin-bottom: 30px; }
+  .container { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px #0002; }
+  .input-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px; margin-bottom: 20px; }
+  .input-section { display: flex; flex-direction: column; gap: 12px; }
+  .input-group { display: flex; flex-direction: column; }
+  label { font-weight: bold; margin-bottom: 4px; color: #555; font-size: 14px; }
+  label small { font-weight: normal; color: #777; font-size: 12px; }
+  input { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+  input[type="text"] { font-family: monospace; }
+  input:focus { outline: none; border-color: #4caf50; box-shadow: 0 0 4px #4caf504d; }
+  button { margin-top: 10px; padding: 12px 30px; border: 0; border-radius: 4px; background: #4caf50; color: white; cursor: pointer; font-size: 16px; font-weight: bold; }
+  button:hover { background: #45a049; }
+  button:disabled { opacity: .65; cursor: wait; }
+  .result-card { margin-top: 20px; padding: 16px; background: white; border-left: 4px solid #4caf50; border-radius: 4px; box-shadow: 0 2px 4px #0002; overflow-wrap: anywhere; }
+  .result-card h2 { margin-top: 0; font-size: 1.2rem; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 8px; border-bottom: 1px solid #ddd; text-align: left; }
+  th { width: 35%; color: #555; }
+  .warning { margin-top: 12px; padding: 10px; color: #805500; background: #fff8e1; }
+  .status { margin-top: 12px; color: #555; }
+  .error { margin-top: 12px; padding: 12px; color: #c62828; background: #ffebee; border-left: 4px solid #c62828; overflow-wrap: anywhere; }
+  @media (max-width: 768px) { .input-row { grid-template-columns: 1fr; } }
+</style>
+
+<main id="calculator-form" class="container" data-model="mismatch">
+  <div class="input-row">
+    <section class="input-section">
+      <h2>Sequences</h2>
+      <div class="input-group">
+        <label for="sequence">LNA sequence, 5' to 3'</label>
+        <input id="sequence" type="text" value="AACGTACG+C+T+CATTT" spellcheck="false">
+      </div>
+      <div class="input-group">
+        <label for="perfect">Perfect complement <small>(blank generates it automatically)</small></label>
+        <input id="perfect" type="text" value="" spellcheck="false">
+      </div>
+      <div class="input-group">
+        <label for="mismatch">Mismatch complement</label>
+        <input id="mismatch" type="text" value="AAATGCGCGTACGTT" spellcheck="false">
+      </div>
+    </section>
+
+    <section class="input-section">
+      <h2>Buffer conditions</h2>
+      <div class="input-group">
+        <label for="sodium">Na+ (mM)</label>
+        <input id="sodium" type="number" value="50" min="0" step="1">
+      </div>
+      <div class="input-group">
+        <label for="magnesium">Mg2+ (mM)</label>
+        <input id="magnesium" type="number" value="3" min="0" step="0.1">
+      </div>
+      <div class="input-group">
+        <label for="dntp">dNTP (mM)</label>
+        <input id="dntp" type="number" value="0.8" min="0" step="0.1">
+      </div>
+      <div class="input-group">
+        <label for="concentration">Primer concentration (nM)</label>
+        <input id="concentration" type="number" value="200" min="0.000001" step="10">
+      </div>
+    </section>
+  </div>
+  <button id="calculate" type="button">Calculate Tm</button>
+  <p id="status" class="status" role="status">Ready. Python will load when you calculate.</p>
+  <div id="results" aria-live="polite"></div>
+</main>
+
+<!-- This script is only the input/output bridge; thermodynamic math stays in Python. -->
+<script src="./pyodide_calculator.js"></script>
+```
+
+## Model notes
+
+- The perfect complement is generated automatically when its input is blank.
+- The mismatch input can have a different length; the calculator reports the
+  difference as a warning.
+- Missing nearest-neighbor table entries retain the original neutral
+  `(ΔH, ΔS) = (0, 0)` fallback and are listed in the result.
+- Sodium, magnesium, dNTP, and primer concentration corrections match the
+  modified Santa Lucia implementation in the existing deltaTmFinder calculator.
+- Pyodide and its Python runtime are downloaded from jsDelivr when the user
+  first calculates. No local Python installation or notebook kernel is needed.
+
+## Works Cited
+
+Owczarzy R, You Y, Groth CL, et al. *Stability and Mismatch Discrimination of
+Locked Nucleic Acid-DNA Duplexes.* Biochemistry. 2011;50(40):9988-10009.
+
+SantaLucia J Jr. *A unified view of polymer, dumbbell, and oligonucleotide DNA
+nearest-neighbor thermodynamics.* Proceedings of the National Academy of
+Sciences. 1998;95(4):1460-1465.

@@ -1,400 +1,134 @@
 ---
 title: "LNA Duplex and Mismatch Calculator"
-subtitle: "Perfect-duplex melting temperature and mismatch discrimination"
-format: html
+subtitle: "Standard and extended SBT models with mismatch discrimination"
+format:
+  html:
+    toc: false
 execute:
-  echo: false
-  message: false
-  warning: false
-  error: false
+  enabled: false
 ---
 
-[deltaTmFinder](../../deltatmfinder.html) | [LNA Duplex Calculator](../../LNA_LNA_duplex_calc.html)
+[deltaTmFinder Python preview](./deltatmfinder_pyodide.html) | [Current deltaTmFinder](./deltatmfinder.html)
 
-This calculator uses two separate Python models. The SBT model estimates a
-perfectly paired duplex, while the deltaTmFinder model compares a perfect
-complement with an intentionally mismatched complement. The models have
-different calibration and concentration units, so their results are shown
-separately rather than combined.
+This calculator uses two Python thermodynamic models in the browser. The
+perfect-duplex calculation uses standard SBT nearest-neighbor contributions;
+for LNA:LNA duplexes it also includes the extended model's dataset-level
+hyperstabilization term. Mismatch discrimination uses the modified Santa Lucia
+nearest-neighbor calculation.
 
-The calculator runs Python in your browser with JupyterLite. Open the **Run**
-menu and choose **Run All Cells** to initialize the controls. Then change the
-inputs and press **Calculate**.
+## Calculator
 
-On the first run, the notebook installs the widget package into its browser
-kernel. An internet connection is needed for that initial package download.
+```{=html}
+<style>
+  body { font-family: Arial, sans-serif; max-width: 1000px; margin: 0 auto; padding: 20px; background: #f5f5f5; }
+  h1, h2, h3 { color: #333; }
+  #title-block-header .title { font-size: 2em; }
+  #title-block-header .subtitle { color: #666; font-style: italic; margin-bottom: 30px; }
+  .container { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px #0002; }
+  .input-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px; margin-bottom: 20px; }
+  .input-section { display: flex; flex-direction: column; gap: 12px; }
+  .input-group { display: flex; flex-direction: column; }
+  label { font-weight: bold; margin-bottom: 4px; color: #555; font-size: 14px; }
+  label small { font-weight: normal; color: #777; font-size: 12px; }
+  input, select { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+  input[type="text"] { font-family: monospace; }
+  input:focus, select:focus { outline: none; border-color: #4caf50; box-shadow: 0 0 4px #4caf504d; }
+  button { margin-top: 10px; padding: 12px 30px; border: 0; border-radius: 4px; background: #4caf50; color: white; cursor: pointer; font-size: 16px; font-weight: bold; }
+  button:hover { background: #45a049; }
+  button:disabled { opacity: .65; cursor: wait; }
+  .result-card { margin-top: 20px; padding: 16px; background: white; border-left: 4px solid #4caf50; border-radius: 4px; box-shadow: 0 2px 4px #0002; overflow-wrap: anywhere; }
+  .result-card h2 { margin-top: 0; font-size: 1.2rem; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 8px; border-bottom: 1px solid #ddd; text-align: left; }
+  th { width: 35%; color: #555; }
+  .warning { margin-top: 12px; padding: 10px; color: #805500; background: #fff8e1; }
+  .status { margin-top: 12px; color: #555; }
+  .error { margin-top: 12px; padding: 12px; color: #c62828; background: #ffebee; border-left: 4px solid #c62828; overflow-wrap: anywhere; }
+  @media (max-width: 768px) { .input-row { grid-template-columns: 1fr; } }
+</style>
 
-## What the models calculate
+<main id="calculator-form" class="container" data-model="duplex">
+  <div class="input-row">
+    <section class="input-section">
+      <h2>Sequences and duplex</h2>
+      <div class="input-group">
+        <label for="sequence">Oligonucleotide, 5' to 3'</label>
+        <input id="sequence" type="text" value="AACGTACG+C+T+CATTT" spellcheck="false">
+      </div>
+      <div class="input-group">
+        <label for="perfect">Perfect complement <small>(blank generates it automatically)</small></label>
+        <input id="perfect" type="text" value="" spellcheck="false">
+      </div>
+      <div class="input-group">
+        <label for="mismatch">Mismatch complement</label>
+        <input id="mismatch" type="text" value="AAATGCGCGTACGTT" spellcheck="false">
+      </div>
+      <div class="input-group">
+        <label for="duplex-type">Perfect-duplex complement type</label>
+        <select id="duplex-type">
+          <option value="lna-dna" selected>LNA-containing strand + DNA</option>
+          <option value="lna-lna">LNA-containing strand + LNA (standard + extended SBT)</option>
+        </select>
+      </div>
+      <div class="input-group">
+        <label for="preset">Buffer preset</label>
+        <select id="preset">
+          <option value="standard" selected>Standard defaults</option>
+          <option value="qpcr">qPCR defaults</option>
+          <option value="custom">Custom</option>
+        </select>
+      </div>
+    </section>
 
-- **Perfect duplex (SBT):** DNA/LNA or LNA/LNA Tm, complementary strand, GC
-  percentage, free magnesium, and the LNA:LNA hyperstabilization term.
-- **Mismatch comparison:** perfect and mismatch Tm, ΔTm, ΔH, ΔS, sequence
-  length warnings, and an explicit list of table stacks using the legacy
-  neutral fallback.
-- **Buffer inputs:** sodium, magnesium, and dNTP concentrations. The SBT
-  model uses oligonucleotide concentration in µM; the mismatch model uses
-  primer concentration in nM.
+    <section class="input-section">
+      <h2>Concentrations and buffer</h2>
+      <div class="input-group">
+        <label for="sbt-concentration">Perfect-duplex oligo concentration (µM)</label>
+        <input id="sbt-concentration" type="number" value="0.25" min="0.000001" step="0.01">
+      </div>
+      <div class="input-group">
+        <label for="concentration">Mismatch-model primer concentration (nM)</label>
+        <input id="concentration" type="number" value="200" min="0.000001" step="10">
+      </div>
+      <div class="input-group">
+        <label for="sodium">Na+ (mM)</label>
+        <input id="sodium" type="number" value="50" min="0" step="1">
+      </div>
+      <div class="input-group">
+        <label for="magnesium">Mg2+ (mM)</label>
+        <input id="magnesium" type="number" value="0" min="0" step="0.1">
+      </div>
+      <div class="input-group">
+        <label for="dntp">dNTP (mM)</label>
+        <input id="dntp" type="number" value="0" min="0" step="0.1">
+      </div>
+    </section>
+  </div>
+  <button id="calculate" type="button">Calculate Tm</button>
+  <p id="status" class="status" role="status">Ready. Python will load when you calculate.</p>
+  <div id="results" aria-live="polite"></div>
+</main>
 
-## Interactive calculator
-
-The Python implementation is maintained in `lna_duplex_calculator.py` and is
-copied next to this notebook when building the JupyterLite site.
-
-```{python}
-# Import both independent models from the commented Python source module.
-from lna_duplex_calculator import analyze_mismatch, calculate_sbt_tm
+<!-- This script is only the input/output bridge; thermodynamic math stays in Python. -->
+<script src="./pyodide_calculator.js"></script>
 ```
 
-```{python}
-# JupyterLite's Pyodide kernel does not include ipywidgets by default.
-# Install it in the browser kernel; desktop Jupyter environments already have it.
-try:
-    import piplite
-except ModuleNotFoundError:
-    piplite = None
+## Model details
 
-if piplite is not None:
-    await piplite.install("ipywidgets>=8.1.3,<9")
-```
-
-```{python}
-# ipywidgets supplies browser-interactive controls; Output keeps results below
-# the inputs instead of printing them into the notebook cell's source area.
-from html import escape
-
-import ipywidgets as widgets
-from IPython.display import HTML, display
-
-
-# The shared top strand is entered once and feeds both calculations.
-sequence_input = widgets.Text(
-    value="AACGTACG+C+T+CATTT",
-    description="Oligonucleotide:",
-    placeholder="Use A, C, G, T; prefix LNA bases with +",
-    style={"description_width": "150px"},
-    continuous_update=False,
-    layout=widgets.Layout(width="100%"),
-)
-
-# Leaving this field blank generates the perfect reverse complement.
-perfect_complement_input = widgets.Text(
-    value="",
-    description="Perfect complement:",
-    placeholder="Leave blank to generate automatically",
-    style={"description_width": "150px"},
-    continuous_update=False,
-    layout=widgets.Layout(width="100%"),
-)
-
-# Supply the target strand containing one or more intended mismatches.
-mismatch_complement_input = widgets.Text(
-    value="AAATGCGCGTACGTT",
-    description="Mismatch complement:",
-    placeholder="Enter the complementary strand with mismatch(es)",
-    style={"description_width": "150px"},
-    continuous_update=False,
-    layout=widgets.Layout(width="100%"),
-)
-
-# This choice only affects the SBT perfect-duplex calculation.
-duplex_type_input = widgets.Dropdown(
-    options=[
-        ("LNA-containing strand + DNA complement", "lna-dna"),
-        ("LNA-containing strand + LNA complement", "lna-lna"),
-    ],
-    value="lna-dna",
-    description="Duplex type:",
-    style={"description_width": "150px"},
-    layout=widgets.Layout(width="100%"),
-)
-
-# The preset changes the shared salt fields and both models' oligo inputs.
-preset_input = widgets.Dropdown(
-    options=[
-        ("IDT standard defaults", "idt"),
-        ("qPCR defaults", "qpcr"),
-        ("Custom", "custom"),
-    ],
-    value="idt",
-    description="Preset:",
-    style={"description_width": "150px"},
-    layout=widgets.Layout(width="100%"),
-)
-
-sbt_concentration_input = widgets.FloatText(
-    value=0.25,
-    description="SBT oligo (µM):",
-    style={"description_width": "150px"},
-    layout=widgets.Layout(width="100%"),
-)
-mismatch_concentration_input = widgets.FloatText(
-    value=200.0,
-    description="Mismatch primer (nM):",
-    style={"description_width": "150px"},
-    layout=widgets.Layout(width="100%"),
-)
-sodium_input = widgets.FloatText(
-    value=50.0,
-    description="Na+ (mM):",
-    style={"description_width": "150px"},
-    layout=widgets.Layout(width="100%"),
-)
-magnesium_input = widgets.FloatText(
-    value=0.0,
-    description="Mg2+ (mM):",
-    style={"description_width": "150px"},
-    layout=widgets.Layout(width="100%"),
-)
-dntp_input = widgets.FloatText(
-    value=0.0,
-    description="dNTP (mM):",
-    style={"description_width": "150px"},
-    layout=widgets.Layout(width="100%"),
-)
-
-calculate_button = widgets.Button(
-    description="Calculate",
-    button_style="success",
-    icon="calculator",
-    layout=widgets.Layout(width="180px"),
-)
-output = widgets.Output()
-
-
-def _update_preset(change):
-    """Apply a built-in buffer/concentration preset unless Custom is selected."""
-    presets = {
-        "idt": (0.25, 200.0, 50.0, 0.0, 0.0),
-        "qpcr": (0.20, 200.0, 50.0, 3.0, 0.8),
-    }
-    values = presets.get(change["new"])
-    if values is None:
-        return
-
-    global _applying_preset
-    _applying_preset = True
-    try:
-        (
-            sbt_concentration,
-            mismatch_concentration,
-            sodium,
-            magnesium,
-            dntp,
-        ) = values
-        sbt_concentration_input.value = sbt_concentration
-        mismatch_concentration_input.value = mismatch_concentration
-        sodium_input.value = sodium
-        magnesium_input.value = magnesium
-        dntp_input.value = dntp
-    finally:
-        _applying_preset = False
-
-
-def _mark_custom(change):
-    """Switch the preset selector to Custom after a user edits a parameter."""
-    if (
-        not _applying_preset
-        and change["name"] == "value"
-        and preset_input.value != "custom"
-    ):
-        preset_input.value = "custom"
-
-
-def _result_card(title, rows):
-    """Format result rows as a simple, readable HTML card."""
-    body = "".join(
-        f"<tr><th>{escape(str(label))}</th><td>{escape(str(value))}</td></tr>"
-        for label, value in rows
-    )
-    return (
-        '<section style="margin:12px 0;padding:16px;background:white;'
-        'border-left:4px solid #4caf50;border-radius:4px;'
-        'box-shadow:0 2px 4px #0002">'
-        f"<h3>{escape(title)}</h3>"
-        '<table style="border-collapse:collapse;width:100%">'
-        f"{body}</table></section>"
-    )
-
-
-def _calculate(_button):
-    """Run both models independently so one model's limitation doesn't hide the other."""
-    output.clear_output(wait=True)
-    with output:
-        sequence = sequence_input.value
-        shared_salts = (
-            sodium_input.value,
-            magnesium_input.value,
-            dntp_input.value,
-        )
-        try:
-            sbt_result = calculate_sbt_tm(
-                sequence,
-                sbt_concentration_input.value,
-                *shared_salts,
-                duplex_type=duplex_type_input.value,
-            )
-        except ValueError as error:
-            display(
-                HTML(
-                    '<section style="padding:12px;color:#8b1e1e;'
-                    'background:#ffebee;border-left:4px solid #c62828">'
-                    f"<strong>Perfect-duplex calculation:</strong> "
-                    f"{escape(str(error))}</section>"
-                )
-            )
-        else:
-            display(
-                HTML(
-                    _result_card(
-                        "Perfect duplex (SBT model)",
-                        [
-                            ("Predicted Tm", f"{sbt_result['tm_c']:.2f} °C"),
-                            ("Complement", sbt_result["complement"]),
-                            ("Length", f"{sbt_result['length']} bases"),
-                            ("GC content", f"{sbt_result['gc_percent']:.1f}%"),
-                            ("LNA bases", sbt_result["lna_count"]),
-                            (
-                                "Free Mg2+",
-                                f"{sbt_result['free_magnesium_mm']:.3f} mM",
-                            ),
-                            (
-                                "LNA:LNA hyperstabilization",
-                                f"{sbt_result['hyperstabilization_kcal']:.3f} kcal/mol",
-                            ),
-                        ],
-                    )
-                )
-            )
-
-        try:
-            mismatch_result = analyze_mismatch(
-                sequence,
-                perfect_complement_input.value,
-                mismatch_complement_input.value,
-                mismatch_concentration_input.value,
-                *shared_salts,
-            )
-        except ValueError as error:
-            display(
-                HTML(
-                    '<section style="padding:12px;color:#8b1e1e;'
-                    'background:#ffebee;border-left:4px solid #c62828">'
-                    f"<strong>Mismatch comparison:</strong> "
-                    f"{escape(str(error))}</section>"
-                )
-            )
-        else:
-            rows = [
-                ("Perfect complement", mismatch_result["perfect_complement"]),
-                ("Mismatch complement", mismatch_result["mismatch_complement"]),
-                ("Perfect-match Tm", f"{mismatch_result['tm_perfect_c']:.2f} °C"),
-                ("Mismatch Tm", f"{mismatch_result['tm_mismatch_c']:.2f} °C"),
-                ("ΔTm (perfect - mismatch)", f"{mismatch_result['delta_tm_c']:.2f} °C"),
-                (
-                    "Perfect-match ΔH / ΔS",
-                    f"{mismatch_result['dh_perfect']:.2f} kcal/mol / "
-                    f"{mismatch_result['ds_perfect']:.2f} cal/(mol·K)",
-                ),
-                (
-                    "Mismatch ΔH / ΔS",
-                    f"{mismatch_result['dh_mismatch']:.2f} kcal/mol / "
-                    f"{mismatch_result['ds_mismatch']:.2f} cal/(mol·K)",
-                ),
-            ]
-            display(HTML(_result_card("Mismatch discrimination", rows)))
-
-            for warning in mismatch_result["warnings"]:
-                display(
-                    HTML(
-                        '<p style="color:#805500;background:#fff8e1;padding:8px">'
-                        f"Warning: {escape(warning)}</p>"
-                    )
-                )
-
-            if mismatch_result["fallback_stacks"]:
-                stacks = ", ".join(mismatch_result["fallback_stacks"])
-                display(
-                    HTML(
-                        '<p style="color:#805500;background:#fff8e1;padding:8px">'
-                        "The mismatch model used its legacy neutral (ΔH, ΔS) "
-                        f"fallback for these unlisted stacks: {escape(stacks)}."
-                        "</p>"
-                    )
-                )
-
-
-# Editing any numeric condition makes the preset visibly Custom.
-_applying_preset = False
-for _parameter_widget in (
-    sbt_concentration_input,
-    mismatch_concentration_input,
-    sodium_input,
-    magnesium_input,
-    dntp_input,
-):
-    _parameter_widget.observe(_mark_custom, names="value")
-
-preset_input.observe(_update_preset, names="value")
-calculate_button.on_click(_calculate)
-
-# Text values update on Enter or blur, allowing keyboard calculation without
-# relying on ipywidgets' deprecated on_submit callback.
-for _sequence_widget in (
-    sequence_input,
-    perfect_complement_input,
-    mismatch_complement_input,
-):
-    _sequence_widget.observe(_calculate, names="value")
-
-sequence_box = widgets.VBox(
-    [
-        sequence_input,
-        perfect_complement_input,
-        mismatch_complement_input,
-        duplex_type_input,
-        preset_input,
-    ],
-    layout=widgets.Layout(width="100%"),
-)
-concentration_box = widgets.VBox(
-    [sbt_concentration_input, mismatch_concentration_input],
-    layout=widgets.Layout(width="100%"),
-)
-buffer_box = widgets.VBox(
-    [sodium_input, magnesium_input, dntp_input],
-    layout=widgets.Layout(width="100%"),
-)
-display(
-    widgets.HTML(
-        "<h3 style='color:#333'>Sequences and duplex type</h3>"
-    ),
-    sequence_box,
-    widgets.HTML("<h3 style='color:#333'>Concentrations and buffer</h3>"),
-    widgets.HBox(
-        [concentration_box, buffer_box],
-        layout=widgets.Layout(width="100%", gap="24px"),
-    ),
-    calculate_button,
-    output,
-)
-
-# Show the example output when the user runs all notebook cells.
-_calculate(None)
-```
-
-## Model notes
-
-- The perfect-duplex SBT model and mismatch-discrimination model are
-  intentionally independent calculations with different assumptions.
-- The mismatch model retains deltaTmFinder's neutral `(0, 0)` fallback for
-  unlisted stacks and names those stacks in its output so the approximation is
-  visible.
-- The SBT model reports supported LNA substitutions, models both LNA strands
-  when selected, and applies the published whole-dataset LNA:LNA
-  hyperstabilization term.
-- Both models validate sequence characters and concentrations before
-  calculating. Results are research estimates, not a guarantee of matching
-  proprietary calculator implementations.
+- **Standard SBT:** nearest-neighbor DNA thermodynamics with the published
+  isolated- and consecutive-LNA substitution contributions for a modified
+  strand.
+- **Extended LNA:LNA SBT:** both strands receive their standard LNA SBT
+  substitution contributions, with the published whole-dataset
+  LNA:LNA hyperstabilization term added for the duplex.
+- **Mismatch comparison:** the LNA mismatch, LNA substitution, and Santa
+  Lucia DNA nearest-neighbor tables are applied in deltaTmFinder's established
+  priority order. Unsupported stacks use the historical neutral fallback and
+  are listed in the result.
+- LNA bases use a `+` prefix, for example `AC+GTA`.
+- Pyodide and its Python runtime are downloaded from jsDelivr when the user
+  first calculates. No local Python installation, notebook, or server is
+  needed to use the published page.
 
 ## Works Cited
 

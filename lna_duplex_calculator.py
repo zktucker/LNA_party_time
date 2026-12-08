@@ -9,6 +9,7 @@ The calculator keeps two models separate:
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from typing import Any
@@ -504,7 +505,8 @@ def _mismatch_model_tm(
         entropy += terminal_s
 
     fallback_stacks: list[str] = []
-    for index in range(len(top) - 1):
+    paired_length = min(len(top), len(bottom))
+    for index in range(paired_length - 1):
         top_pair = top[index:index + 2]
         bottom_pair = bottom[index:index + 2]
         key = _pair_key(top_pair, bottom_pair)
@@ -630,3 +632,54 @@ def analyze_mismatch(
         "warnings": warnings,
         "fallback_stacks": fallback_stacks,
     }
+
+
+def calculate_browser_request(request_json: str) -> str:
+    """Run one browser-requested model and return a JSON-serializable response."""
+    request = json.loads(request_json)
+    model = request.get("model")
+
+    try:
+        if model == "mismatch":
+            result = analyze_mismatch(
+                request["sequence"],
+                request.get("perfect_complement", ""),
+                request["mismatch_complement"],
+                float(request["concentration_nm"]),
+                float(request["sodium_mm"]),
+                float(request["magnesium_mm"]),
+                float(request["dntp_mm"]),
+            )
+            response = {"mismatch": result}
+        elif model == "duplex":
+            response = {}
+            try:
+                response["sbt"] = calculate_sbt_tm(
+                    request["sequence"],
+                    float(request["sbt_concentration_um"]),
+                    float(request["sodium_mm"]),
+                    float(request["magnesium_mm"]),
+                    float(request["dntp_mm"]),
+                    request["duplex_type"],
+                )
+            except ValueError as error:
+                response["sbt_error"] = str(error)
+
+            try:
+                response["mismatch"] = analyze_mismatch(
+                    request["sequence"],
+                    request.get("perfect_complement", ""),
+                    request["mismatch_complement"],
+                    float(request["concentration_nm"]),
+                    float(request["sodium_mm"]),
+                    float(request["magnesium_mm"]),
+                    float(request["dntp_mm"]),
+                )
+            except ValueError as error:
+                response["mismatch_error"] = str(error)
+        else:
+            raise ValueError("Unknown calculator model.")
+    except ValueError as error:
+        return json.dumps({"error": str(error)})
+
+    return json.dumps(response)

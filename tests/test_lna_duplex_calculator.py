@@ -1,8 +1,14 @@
 """Focused tests for the LNA duplex thermodynamic models."""
 
+import json
 import unittest
 
-from lna_duplex_calculator import analyze_mismatch, calculate_sbt_tm, parse_sequence
+from lna_duplex_calculator import (
+    analyze_mismatch,
+    calculate_browser_request,
+    calculate_sbt_tm,
+    parse_sequence,
+)
 
 
 EXAMPLE_SEQUENCE = "AACGTACG+C+T+CATTT"
@@ -69,6 +75,103 @@ class MismatchModelTests(unittest.TestCase):
                 -1,
                 0.8,
             )
+
+    def test_short_complement_returns_a_length_warning(self):
+        result = analyze_mismatch(
+            EXAMPLE_SEQUENCE,
+            "",
+            "AAATG",
+            200,
+            50,
+            3,
+            0.8,
+        )
+
+        self.assertIn(
+            "Mismatch complement length differs from the oligonucleotide length.",
+            result["warnings"],
+        )
+        self.assertTrue(result["fallback_stacks"])
+
+    def test_browser_request_returns_json_for_each_calculator(self):
+        mismatch_request = {
+            "model": "mismatch",
+            "sequence": EXAMPLE_SEQUENCE,
+            "perfect_complement": "",
+            "mismatch_complement": "AAATGCGCGTACGTT",
+            "concentration_nm": "200",
+            "sodium_mm": "50",
+            "magnesium_mm": "3",
+            "dntp_mm": "0.8",
+        }
+        mismatch_response = json.loads(
+            calculate_browser_request(json.dumps(mismatch_request))
+        )
+        self.assertAlmostEqual(
+            mismatch_response["mismatch"]["delta_tm_c"],
+            11.9393175265,
+            places=8,
+        )
+
+        duplex_request = {
+            **mismatch_request,
+            "model": "duplex",
+            "sbt_concentration_um": "0.25",
+            "duplex_type": "lna-lna",
+        }
+        duplex_response = json.loads(
+            calculate_browser_request(json.dumps(duplex_request))
+        )
+        self.assertGreater(
+            duplex_response["sbt"]["hyperstabilization_kcal"],
+            0,
+        )
+        self.assertIn("mismatch", duplex_response)
+
+    def test_browser_request_returns_validation_errors_explicitly(self):
+        response = json.loads(
+            calculate_browser_request(
+                json.dumps(
+                    {
+                        "model": "mismatch",
+                        "sequence": "ACGZ",
+                        "mismatch_complement": "TGC",
+                        "concentration_nm": "200",
+                        "sodium_mm": "50",
+                        "magnesium_mm": "3",
+                        "dntp_mm": "0.8",
+                    }
+                )
+            )
+        )
+
+        self.assertEqual(response, {"error": "Invalid sequence character: Z"})
+
+    def test_browser_duplex_request_keeps_results_when_one_model_fails(self):
+        response = json.loads(
+            calculate_browser_request(
+                json.dumps(
+                    {
+                        "model": "duplex",
+                        "sequence": EXAMPLE_SEQUENCE,
+                        "perfect_complement": "",
+                        "mismatch_complement": "",
+                        "concentration_nm": "200",
+                        "sodium_mm": "50",
+                        "magnesium_mm": "0",
+                        "dntp_mm": "0",
+                        "sbt_concentration_um": "0.25",
+                        "duplex_type": "lna-dna",
+                    }
+                )
+            )
+        )
+
+        self.assertIn("sbt", response)
+        self.assertEqual(
+            response["mismatch_error"],
+            "Enter a mismatch complement sequence.",
+        )
 
 
 if __name__ == "__main__":
