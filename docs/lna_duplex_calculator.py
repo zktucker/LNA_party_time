@@ -5,6 +5,14 @@ The calculator keeps two models separate:
 * The SBT model predicts a perfectly paired DNA/LNA or LNA/LNA duplex.
 * The mismatch model reproduces deltaTmFinder's perfect-versus-mismatch
   calculation and reports its own results independently.
+
+Workflow:
+1. Normalize and tokenize the input strands.
+2. Calculate the perfect duplex with the standard SBT model and, for LNA:LNA,
+   add the extended hyperstabilization term.
+3. Independently calculate perfect and mismatched duplexes with the modified
+   Santa Lucia nearest-neighbor model.
+4. Return separate result groups so values from the two models are not mixed.
 """
 
 from __future__ import annotations
@@ -15,15 +23,21 @@ import re
 from typing import Any
 
 
-# Shared constants and complementary-base lookup.
+# Shared constants used in concentration, salt, and temperature calculations.
 GAS_CONSTANT = 1.98720425864083
 REFERENCE_TEMPERATURE_K = 326.15
 HEAT_CAPACITY_PER_BASE = 42.0
 MG_DNTP_BINDING_CONSTANT = 3.0e4
 COMPLEMENT = {"A": "T", "T": "A", "C": "G", "G": "C"}
 
+# Empirical IDT estimate from three reported three-LNA LNA:DNA probes at these conditions.
+# The observed IDT-minus-SBT offsets were 1.76, 1.99, and 2.04 °C.
+IDT_ESTIMATE_OFFSET_C = 2.0
+IDT_ESTIMATE_CONDITIONS = (0.20, 50.0, 3.0, 0.8)
 
-# SantaLucia DNA nearest-neighbor values: ΔH in kcal/mol, ΔS in cal/mol·K.
+
+# Standard SantaLucia DNA stacks: ΔH is kcal/mol and ΔS is cal/(mol·K).
+# The mismatch model uses these entries after checking its specialized LNA tables.
 DNA_NN = {
     "AA/TT": (-7.9, -22.2),
     "AT/TA": (-7.2, -20.4),
@@ -44,7 +58,8 @@ DNA_NN = {
 }
 
 
-# Complete modified-stack values from the SBT model's consecutive-LNA table.
+# Complete standard-SBT stack values when adjacent bases are both LNA.
+# Values replace the corresponding DNA stack before extended LNA:LNA effects.
 LNA_CONSECUTIVE = {
     "+A+A/TT": (-9.991, -27.175),
     "+A+C/TG": (-11.389, -28.963),
@@ -65,7 +80,7 @@ LNA_CONSECUTIVE = {
 }
 
 
-# Complete modified-stack values for isolated LNA substitutions.
+# Complete standard-SBT stack values when only one base in the stack is LNA.
 LNA_ISOLATED = {
     "+AA/TT": (-7.193, -19.723),
     "+AC/TG": (-7.269, -18.336),
@@ -102,7 +117,7 @@ LNA_ISOLATED = {
 }
 
 
-# LNA mismatch table from the existing deltaTmFinder calculation.
+# Specialized LNA mismatch stack values from the existing deltaTmFinder model.
 LNA_MISMATCH = {
     "+A+A/AT": (-3.826, -13.109),
     "+A+C/AG": (-2.367, -7.322),
@@ -113,7 +128,8 @@ LNA_MISMATCH = {
 }
 
 
-# Whole-dataset hyperstabilization terms, indexed by LNA-to-LNA offset.
+# Extended SBT terms indexed by the relative positions of two LNA bases.
+# These terms are applied only when both strands contain LNA modifications.
 HYPERSTABILIZATION = {
     -4: 0.10,
     -3: 0.35,
@@ -126,7 +142,7 @@ HYPERSTABILIZATION = {
 }
 
 
-# Terminal initiation values used only by the deltaTmFinder mismatch model.
+# Terminal initiation values used only by the modified Santa Lucia model.
 INITIATION = {
     "A": (2.3, 4.1),
     "T": (2.3, 4.1),
@@ -135,6 +151,8 @@ INITIATION = {
 }
 
 
+# Convert pasted sequence text into single-base tokens before either model runs.
+# Keeping +LNA as one token is essential for stack lookups and strand lengths.
 def parse_sequence(raw: str, minimum_bases: int = 2) -> list[str]:
     """Split a sequence into DNA bases and +LNA tokens after normalizing it."""
     # Accept spaces and common strand labels so users can paste formatted DNA.
@@ -160,16 +178,19 @@ def parse_sequence(raw: str, minimum_bases: int = 2) -> list[str]:
     return tokens
 
 
+# Remove the LNA marker when a thermodynamic table needs only the base identity.
 def _plain_base(token: str) -> str:
     """Return the DNA letter without its optional LNA marker."""
     return token.removeprefix("+")
 
 
+# Use one shared check everywhere to decide if a token represents an LNA base.
 def _is_lna(token: str) -> bool:
     """Tell whether a token is an LNA-modified nucleotide."""
     return token.startswith("+")
 
 
+# Complement one token and optionally copy its LNA mark to the new strand.
 def _complement_token(token: str, preserve_lna: bool) -> str:
     """Complement one base, optionally retaining its LNA modification."""
     base = _plain_base(token)
@@ -177,6 +198,7 @@ def _complement_token(token: str, preserve_lna: bool) -> str:
     return prefix + COMPLEMENT[base]
 
 
+# Build a 5'-to-3' partner strand by reversing and complementing each token.
 def reverse_complement(tokens: list[str], preserve_lna: bool = True) -> list[str]:
     """Return the 5' to 3' complement of tokens in reverse order."""
     return [
@@ -185,11 +207,13 @@ def reverse_complement(tokens: list[str], preserve_lna: bool = True) -> list[str
     ]
 
 
+# Format adjacent bases in the orientation used by the thermodynamic tables.
 def _pair_key(top_pair: list[str], bottom_pair: list[str]) -> str:
     """Format a two-base stack as the table key used by the model."""
     return f"{''.join(top_pair)}/{''.join(bottom_pair)}"
 
 
+# Look up the unmodified DNA baseline; unknown DNA stacks should not be hidden.
 def _dna_stack(top_pair: list[str], bottom_pair: list[str]) -> tuple[float, float]:
     """Look up one unmodified DNA stack and fail on an unknown DNA stack."""
     key = _pair_key(
@@ -202,6 +226,7 @@ def _dna_stack(top_pair: list[str], bottom_pair: list[str]) -> tuple[float, floa
         raise ValueError(f"Unsupported DNA nearest-neighbor stack: {key}") from error
 
 
+# The published LNA stack tables are oriented with the modified strand on top.
 def _modified_top_stack(
     top_pair: list[str], bottom_pair: list[str]
 ) -> tuple[float, float]:
@@ -217,6 +242,8 @@ def _modified_top_stack(
     raise ValueError(f"The SBT LNA table does not contain stack {key}.")
 
 
+# Convert one strand's complete LNA stack into a DNA-relative increment.
+# This lets the SBT calculation start with DNA thermodynamics and add only changes.
 def _single_strand_lna_delta(
     top_pair: list[str], bottom_pair: list[str], strand: str
 ) -> tuple[float, float]:
@@ -240,6 +267,7 @@ def _single_strand_lna_delta(
     return modified[0] - dna[0], modified[1] - dna[1]
 
 
+# Add substitutions from whichever strands have LNA bases in this two-base stack.
 def _stack_lna_delta(
     top_pair: list[str], bottom_pair: list[str]
 ) -> tuple[float, float]:
@@ -260,6 +288,7 @@ def _stack_lna_delta(
     return total_dh, total_ds
 
 
+# Sum stack, terminal, symmetry, and heat-capacity terms at one trial temperature.
 def _thermodynamics_at_temperature(
     top: list[str], bottom: list[str], temperature_k: float
 ) -> dict[str, float | bool]:
@@ -269,6 +298,7 @@ def _thermodynamics_at_temperature(
     lna_dh = 0.0
     lna_ds = 0.0
 
+    # First sum the ordinary DNA baseline and each strand's LNA-specific delta.
     for index in range(len(top) - 1):
         top_pair = top[index:index + 2]
         bottom_pair = bottom[index:index + 2]
@@ -281,18 +311,19 @@ def _thermodynamics_at_temperature(
         lna_dh += lna_stack_dh
         lna_ds += lna_stack_ds
 
-    # Terminal corrections remain DNA-like in the published LNA model.
+    # Published terminal initiation adjustments remain DNA-like for this model.
     for terminal in (top[0], top[-1]):
         if _plain_base(terminal) in {"A", "T"}:
             dna_dh += 2.2
             dna_ds += 6.9
 
-    # A self-complementary duplex receives the standard entropy correction.
+    # Self-complementarity changes entropy; compare base identities, not LNA marks.
     if [_plain_base(token) for token in top] == [
         _plain_base(token) for token in reverse_complement(top)
     ]:
         dna_ds -= 1.4
 
+    # Adjust enthalpy and entropy from the model's reference temperature to T.
     heat_capacity = HEAT_CAPACITY_PER_BASE * len(top)
     return {
         "dh": (
@@ -310,6 +341,7 @@ def _thermodynamics_at_temperature(
     }
 
 
+# The extended model adds pairwise effects between LNA bases on opposite strands.
 def _hyperstabilization(top: list[str], bottom: list[str]) -> float:
     """Sum LNA:LNA hyperstabilization based on relative base positions."""
     top_positions = [i for i, token in enumerate(top) if _is_lna(token)]
@@ -321,15 +353,18 @@ def _hyperstabilization(top: list[str], bottom: list[str]) -> float:
     )
 
 
+# Iterate the SBT temperature-dependent thermodynamics to solve the melting point.
 def _solve_sbt_tm_at_one_m(
     top: list[str], bottom: list[str], oligo_concentration_um: float
 ) -> tuple[float, float, dict[str, float | bool]]:
     """Iterate the heat-capacity-adjusted SBT equation to find its Tm."""
+    # Convert µM to M before applying the duplex concentration term.
     concentration_molar = oligo_concentration_um * 1e-6
     concentration_term = GAS_CONSTANT * math.log(concentration_molar / 4.0)
     hyper = _hyperstabilization(top, bottom)
     temperature_k = 330.0
 
+    # Recalculate heat-capacity-adjusted ΔH and ΔS until Tm converges.
     for _ in range(100):
         thermo = _thermodynamics_at_temperature(top, bottom, temperature_k)
         denominator = float(thermo["ds"]) + concentration_term
@@ -347,6 +382,7 @@ def _solve_sbt_tm_at_one_m(
     return temperature_k, hyper, _thermodynamics_at_temperature(top, bottom, temperature_k)
 
 
+# Estimate the magnesium left free after binding to the supplied dNTP pool.
 def _free_magnesium(magnesium_m: float, dntp_m: float) -> float:
     """Estimate free magnesium after magnesium binds to dNTPs."""
     if magnesium_m <= 0:
@@ -357,6 +393,7 @@ def _free_magnesium(magnesium_m: float, dntp_m: float) -> float:
     return max(0.0, (-a + math.sqrt(discriminant)) / (2 * MG_DNTP_BINDING_CONSTANT))
 
 
+# Apply the SBT/Owczarzy salt correction using free magnesium and sodium.
 def _sbt_salt_correction(
     top: list[str], sodium_mm: float, magnesium_mm: float, dntp_mm: float
 ) -> float:
@@ -365,8 +402,10 @@ def _sbt_salt_correction(
     free_magnesium_m = _free_magnesium(magnesium_mm * 1e-3, dntp_mm * 1e-3)
     gc_fraction = sum(_plain_base(token) in {"G", "C"} for token in top) / len(top)
 
+    # No divalent correction is possible without at least one positive ion input.
     if monovalent_m <= 0 and free_magnesium_m <= 0:
         raise ValueError("Na+ or Mg2+ concentration must be greater than zero.")
+    # Use the monovalent-only expression when magnesium is absent or negligible.
     if free_magnesium_m <= 0 or monovalent_m <= 0:
         if monovalent_m <= 0:
             raise ValueError("A positive Na+ concentration is required when Mg2+ is zero.")
@@ -384,7 +423,7 @@ def _sbt_salt_correction(
             + 9.40e-6 * log_monovalent * log_monovalent
         )
 
-    # Owczarzy coefficients for higher magnesium-to-sodium ratios.
+    # Owczarzy coefficients apply once the magnesium-to-sodium ratio is high enough.
     a = 3.92e-5
     b = -9.11e-6
     c = 6.26e-5
@@ -413,6 +452,7 @@ def _sbt_salt_correction(
     )
 
 
+# Validate every model's numeric inputs before logs or unit conversions occur.
 def _validate_concentrations(
     oligo_concentration: float,
     sodium_mm: float,
@@ -429,6 +469,8 @@ def _validate_concentrations(
         raise ValueError("Na+, Mg2+, and dNTP concentrations cannot be negative.")
 
 
+# Run the perfect-match SBT workflow: validate, construct the chosen partner,
+# solve the uncorrected Tm, apply the salt correction, then package the result.
 def calculate_sbt_tm(
     sequence: str,
     oligo_concentration_um: float,
@@ -438,12 +480,14 @@ def calculate_sbt_tm(
     duplex_type: str = "lna-dna",
 ) -> dict[str, Any]:
     """Calculate the current SBT model's perfect-duplex melting temperature."""
+    # Validate units in the same units expected by this public function.
     _validate_concentrations(
         oligo_concentration_um, sodium_mm, magnesium_mm, dntp_mm
     )
     if duplex_type not in {"lna-dna", "lna-lna"}:
         raise ValueError("Choose either an LNA-DNA or LNA-LNA complement.")
 
+    # Tokenize once; all following stack calculations operate on these tokens.
     top = parse_sequence(sequence)
 
     # The LNA-LNA option modifies the complementary strand too; the LNA-DNA
@@ -454,6 +498,7 @@ def calculate_sbt_tm(
     )
     bottom_aligned = list(reversed(bottom_5_to_3))
 
+    # Solve SBT first, then apply this model's independent ionic-strength term.
     one_m_tm_k, hyper, thermo = _solve_sbt_tm_at_one_m(
         top, bottom_aligned, oligo_concentration_um
     )
@@ -461,7 +506,32 @@ def calculate_sbt_tm(
         top, sodium_mm, magnesium_mm, dntp_mm
     )
     corrected_tm_k = 1 / (1 / one_m_tm_k + salt_correction)
+    tm_c = corrected_tm_k - 273.15
+    lna_count = sum(_is_lna(token) for token in top)
 
+    # Do not extrapolate this offset to other LNA counts, duplexes, or buffers.
+    concentration_matches, sodium_matches, magnesium_matches, dntp_matches = (
+        math.isclose(value, target, rel_tol=0.0, abs_tol=1e-9)
+        for value, target in zip(
+            (
+                oligo_concentration_um,
+                sodium_mm,
+                magnesium_mm,
+                dntp_mm,
+            ),
+            IDT_ESTIMATE_CONDITIONS,
+        )
+    )
+    idt_estimate_is_calibrated = (
+        duplex_type == "lna-dna"
+        and lna_count == 3
+        and concentration_matches
+        and sodium_matches
+        and magnesium_matches
+        and dntp_matches
+    )
+
+    # Return model identity and inputs alongside the result for clear UI labels.
     gc_percent = (
         100
         * sum(_plain_base(token) in {"G", "C"} for token in top)
@@ -470,11 +540,21 @@ def calculate_sbt_tm(
     return {
         "sequence": "".join(top),
         "complement": "".join(bottom_5_to_3),
-        "tm_c": corrected_tm_k - 273.15,
+        "tm_c": tm_c,
+        "estimated_idt_tm_c": (
+            tm_c + IDT_ESTIMATE_OFFSET_C
+            if idt_estimate_is_calibrated
+            else None
+        ),
         "one_m_tm_c": one_m_tm_k - 273.15,
         "length": len(top),
         "gc_percent": gc_percent,
-        "lna_count": sum(_is_lna(token) for token in top),
+        "lna_count": lna_count,
+        "duplex_type": duplex_type,
+        "oligo_concentration_um": oligo_concentration_um,
+        "sodium_mm": sodium_mm,
+        "magnesium_mm": magnesium_mm,
+        "dntp_mm": dntp_mm,
         "free_magnesium_mm": _free_magnesium(
             magnesium_mm * 1e-3, dntp_mm * 1e-3
         ) * 1e3,
@@ -483,6 +563,7 @@ def calculate_sbt_tm(
     }
 
 
+# Calculate one perfect or mismatched strand pair; this function never calls SBT.
 def _mismatch_model_tm(
     sequence: str,
     complement: str,
@@ -497,6 +578,7 @@ def _mismatch_model_tm(
     complementary = parse_sequence(complement, minimum_bases=1)
     bottom = list(reversed(complementary))
 
+    # Add terminal initiation terms before summing the paired nearest-neighbor stacks.
     enthalpy = 0.0
     entropy = 0.0
     for terminal in (top[0], top[-1]):
@@ -504,6 +586,7 @@ def _mismatch_model_tm(
         enthalpy += terminal_h
         entropy += terminal_s
 
+    # Pair only overlapping positions; report unsupported stacks instead of hiding them.
     fallback_stacks: list[str] = []
     paired_length = min(len(top), len(bottom))
     for index in range(paired_length - 1):
@@ -528,16 +611,18 @@ def _mismatch_model_tm(
         enthalpy += stack[0]
         entropy += stack[1]
 
+    # Apply the model's self-complementary entropy correction when appropriate.
     if "".join(top) == "".join(complementary):
         entropy -= 1.4
 
+    # Convert nM to M for the equilibrium concentration term in the Tm equation.
     concentration_molar = concentration_nm * 1e-9
     denominator = entropy + GAS_CONSTANT * math.log(concentration_molar / 4.0)
     if denominator == 0:
         raise ValueError("Could not solve the mismatch thermodynamic equation.")
     tm_c = enthalpy * 1000 / denominator - 273.15
 
-    # Preserve the salt and composition corrections used by deltaTmFinder.
+    # Preserve deltaTmFinder's empirical sodium, GC-content, Mg, and dNTP terms.
     sodium_ratio = max(1e-6, sodium_mm / 50.0)
     tm_c += 16.6 * math.log10(sodium_ratio)
     gc_percent = (
@@ -560,6 +645,7 @@ def _mismatch_model_tm(
     }
 
 
+# Produce a perfect-vs-mismatch comparison using only the Santa Lucia-based model.
 def analyze_mismatch(
     sequence: str,
     perfect_complement: str,
@@ -570,6 +656,7 @@ def analyze_mismatch(
     dntp_mm: float,
 ) -> dict[str, Any]:
     """Compare perfect and mismatched duplexes with the deltaTmFinder model."""
+    # Normalize all strand inputs once so display text and thermodynamic inputs agree.
     top = parse_sequence(sequence)
     normalized_sequence = "".join(top)
 
@@ -588,6 +675,7 @@ def analyze_mismatch(
         parse_sequence(mismatch_complement, minimum_bases=1)
     )
 
+    # Evaluate both duplexes under identical mismatch-model buffer conditions.
     perfect = _mismatch_model_tm(
         normalized_sequence,
         normalized_perfect,
@@ -605,6 +693,7 @@ def analyze_mismatch(
         dntp_mm,
     )
 
+    # Length differences are allowed for compatibility but must be visible to users.
     warnings: list[str] = []
     if len(parse_sequence(normalized_perfect, minimum_bases=1)) != len(top):
         warnings.append(
@@ -615,9 +704,12 @@ def analyze_mismatch(
             "Mismatch complement length differs from the oligonucleotide length."
         )
 
+    # Deduplicate fallback warnings while preserving the original stack order.
     fallback_stacks = list(dict.fromkeys(
         perfect["fallback_stacks"] + mismatch["fallback_stacks"]
     ))
+    # Keep mismatch inputs attached to this result; its concentration is nM,
+    # unlike the independent SBT result's µM concentration.
     return {
         "sequence": normalized_sequence,
         "perfect_complement": normalized_perfect,
@@ -629,16 +721,24 @@ def analyze_mismatch(
         "ds_perfect": perfect["entropy"],
         "dh_mismatch": mismatch["enthalpy"],
         "ds_mismatch": mismatch["entropy"],
+        "concentration_nm": concentration_nm,
+        "sodium_mm": sodium_mm,
+        "magnesium_mm": magnesium_mm,
+        "dntp_mm": dntp_mm,
         "warnings": warnings,
         "fallback_stacks": fallback_stacks,
     }
 
 
+# Dispatch one browser request to Python and return either model results or
+# explicit validation errors. The duplex page intentionally runs both models
+# independently so their result groups can never overwrite one another.
 def calculate_browser_request(request_json: str) -> str:
     """Run one browser-requested model and return a JSON-serializable response."""
     request = json.loads(request_json)
     model = request.get("model")
 
+    # Keep request parsing and calculation errors in a JSON shape the bridge handles.
     try:
         if model == "mismatch":
             result = analyze_mismatch(
@@ -653,6 +753,8 @@ def calculate_browser_request(request_json: str) -> str:
             response = {"mismatch": result}
         elif model == "duplex":
             response = {}
+            # SBT and mismatch are separate estimators; an error in one must not
+            # discard a successful result from the other.
             try:
                 response["sbt"] = calculate_sbt_tm(
                     request["sequence"],

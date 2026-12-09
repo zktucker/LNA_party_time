@@ -9,6 +9,8 @@
   const results = document.getElementById("results");
   let pythonPromise;
 
+  // Load Pyodide and the shared Python thermodynamics module only once per page.
+  // If loading fails, clear the cached promise so a later click can retry.
   function loadPython() {
     if (!pythonPromise) {
       pythonPromise = (async () => {
@@ -42,11 +44,13 @@
     return pythonPromise;
   }
 
+  // Read a single form field; absent controls are empty on the mismatch-only page.
   function readValue(id) {
     const input = document.getElementById(id);
     return input ? input.value : "";
   }
 
+  // Serialize the form values without doing any thermodynamic work in JavaScript.
   function buildRequest() {
     return {
       model: calculator.dataset.model,
@@ -62,6 +66,7 @@
     };
   }
 
+  // Render Python's named results as a simple, accessible HTML table.
   function addResultCard(title, entries) {
     const card = document.createElement("section");
     card.className = "result-card";
@@ -83,14 +88,26 @@
     results.appendChild(card);
   }
 
+  // Show the Santa Lucia model's own perfect-vs-mismatch comparison.
+  // In duplex mode, clarify that this is independent from the SBT result above.
   function displayMismatch(result) {
-    addResultCard("Mismatch discrimination (modified Santa Lucia model)", [
+    if (calculator.dataset.model === "duplex") {
+      const note = document.createElement("p");
+      note.className = "model-note";
+      note.textContent =
+        "Separate calculation: this mismatch-complement Tm comes from the modified Santa Lucia model, not the SBT perfect-duplex calculation above. Similar temperatures can occur by coincidence; interpret ΔTm within this mismatch model.";
+      results.appendChild(note);
+    }
+
+    addResultCard("Mismatch comparison (modified Santa Lucia model)", [
       ["Oligonucleotide", result.sequence],
       ["Perfect complement", result.perfect_complement],
       ["Mismatch complement", result.mismatch_complement],
-      ["Perfect-match Tm", `${result.tm_perfect_c.toFixed(2)} °C`],
-      ["Mismatch Tm", `${result.tm_mismatch_c.toFixed(2)} °C`],
-      ["ΔTm (perfect - mismatch)", `${result.delta_tm_c.toFixed(2)} °C`],
+      ["Perfect-complement Tm (this model)", `${result.tm_perfect_c.toFixed(2)} °C`],
+      ["Mismatch-complement Tm (this model)", `${result.tm_mismatch_c.toFixed(2)} °C`],
+      ["ΔTm (perfect - mismatch, this model)", `${result.delta_tm_c.toFixed(2)} °C`],
+      ["Primer concentration", `${result.concentration_nm} nM`],
+      ["Na+ / Mg2+ / dNTP", `${result.sodium_mm} / ${result.magnesium_mm} / ${result.dntp_mm} mM`],
       [
         "Perfect-match ΔH / ΔS",
         `${result.dh_perfect.toFixed(2)} kcal/mol / ${result.ds_perfect.toFixed(2)} cal/(mol·K)`
@@ -117,13 +134,29 @@
     }
   }
 
+  // Render the separate SBT estimate for the fully matched LNA-containing duplex.
+  // Its title and units make the duplex type and concentration model explicit.
   function displaySbt(result) {
-    addResultCard("Perfect duplex (SBT model)", [
-      ["Predicted Tm", `${result.tm_c.toFixed(2)} °C`],
+    const duplexName =
+      result.duplex_type === "lna-lna" ? "LNA:LNA" : "LNA:DNA";
+    const sbtModelName =
+      result.duplex_type === "lna-lna"
+        ? "standard + extended SBT"
+        : "standard SBT";
+    addResultCard(`Perfectly matched ${duplexName} duplex (${sbtModelName})`, [
+      ["Perfect-duplex Tm (SBT)", `${result.tm_c.toFixed(2)} °C`],
+      [
+        "Estimated IDT OligoAnalyzer Tm",
+        result.estimated_idt_tm_c === null
+          ? "Not calibrated for this sequence, duplex, or buffer"
+          : `${result.estimated_idt_tm_c.toFixed(2)} °C (SBT + 2.0 °C)`
+      ],
       ["Complement", result.complement],
       ["Length", `${result.length} bases`],
       ["GC content", `${result.gc_percent.toFixed(1)}%`],
       ["LNA bases", result.lna_count],
+      ["Oligo concentration", `${result.oligo_concentration_um} µM`],
+      ["Na+ / Mg2+ / dNTP", `${result.sodium_mm} / ${result.magnesium_mm} / ${result.dntp_mm} mM`],
       ["Free Mg2+", `${result.free_magnesium_mm.toFixed(3)} mM`],
       [
         "Extended LNA:LNA hyperstabilization",
@@ -132,6 +165,7 @@
     ]);
   }
 
+  // Report model-specific errors without hiding another model's successful result.
   function displayModelError(title, message) {
     const error = document.createElement("p");
     error.className = "error";
@@ -139,6 +173,7 @@
     results.appendChild(error);
   }
 
+  // Coordinate loading Python, submitting the request, and displaying its JSON.
   async function calculate() {
     calculateButton.disabled = true;
     status.textContent = "Loading Python calculator…";
@@ -156,7 +191,7 @@
         if (response.sbt) displaySbt(response.sbt);
         if (response.mismatch) displayMismatch(response.mismatch);
         if (response.sbt_error) {
-          displayModelError("Perfect-duplex calculation", response.sbt_error);
+          displayModelError("Perfect-duplex SBT calculation", response.sbt_error);
         }
         if (response.mismatch_error) {
           displayModelError("Mismatch comparison", response.mismatch_error);
@@ -174,10 +209,12 @@
     }
   }
 
+  // Determine completion status from errors already rendered by the model bridge.
   function responseModelHasErrors() {
     return results.querySelector(".error") !== null;
   }
 
+  // Apply standard or qPCR concentrations; custom values remain untouched.
   function updatePreset() {
     const presets = {
       standard: {

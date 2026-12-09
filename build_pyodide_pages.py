@@ -8,20 +8,24 @@ import tempfile
 from pathlib import Path
 
 
+# Resolve every input and output relative to this script, not the caller's cwd.
 ROOT = Path(__file__).resolve().parent
 DOCS = ROOT / "docs"
 MODEL = ROOT / "lna_duplex_calculator.py"
+# Render the standalone mismatch preview and the combined LNA calculator.
 QMD_PAGES = (
     ROOT / "deltatmfinder_pyodide.qmd",
     ROOT / "LNA_LNA_duplex_calc.qmd",
 )
 
 
+# Render to a temporary directory so unrelated published docs are never removed.
 def main() -> None:
     """Render each QMD to temporary output, then copy only its page assets."""
     with tempfile.TemporaryDirectory(prefix="lna-pyodide-pages-") as temporary:
         output = Path(temporary)
         for source in QMD_PAGES:
+            # Quarto produces each page and its runtime assets away from docs/.
             subprocess.run(
                 [
                     "quarto",
@@ -34,6 +38,7 @@ def main() -> None:
                 cwd=ROOT,
             )
 
+            # Fail loudly if rendering did not create the expected page.
             html_file = output / f"{source.stem}.html"
             if not html_file.is_file():
                 raise FileNotFoundError(f"Quarto did not create {html_file}")
@@ -44,7 +49,7 @@ def main() -> None:
             )
             shutil.copy2(html_file, DOCS / html_file.name)
 
-            # Quarto may emit a sibling folder for its theme and runtime assets.
+            # Copy the generated page and any sibling theme/runtime assets.
             asset_dir = output / f"{source.stem}_files"
             if asset_dir.is_dir():
                 shutil.copytree(
@@ -57,5 +62,6 @@ def main() -> None:
         shutil.copy2(MODEL, DOCS / MODEL.name)
 
 
+# Run the build only when invoked directly, not when imported by tooling.
 if __name__ == "__main__":
     main()

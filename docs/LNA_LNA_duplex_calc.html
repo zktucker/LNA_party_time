@@ -67,8 +67,10 @@ ul.task-list li input[type="checkbox"] {
 
 <p><a href="./deltatmfinder_pyodide.html">deltaTmFinder Python preview</a> | <a href="./deltatmfinder.html">Current deltaTmFinder</a></p>
 <p>This calculator uses two Python thermodynamic models in the browser. The perfect-duplex calculation uses standard SBT nearest-neighbor contributions; for LNA:LNA duplexes it also includes the extended model’s dataset-level hyperstabilization term. Mismatch discrimination uses the modified Santa Lucia nearest-neighbor calculation.</p>
+<p><strong>How to read the results:</strong> the SBT result is the Tm of the perfectly matched duplex. The separate mismatch-model result includes Tms for its perfect and entered mismatch complements, plus their ΔTm. The default buffer values match the IDT OligoAnalyzer values confirmed for this example; choose <strong>Standard defaults</strong> to use 0 mM Mg2+ and dNTP. Similar SBT and mismatch Tms can occur because the models and concentration units/assumptions differ; that does not mean the calculations were merged. Interpret ΔTm within the mismatch model. The estimated IDT OligoAnalyzer Tm is an empirical SBT + 2.0°C adjustment derived from three user-reported LNA:DNA probes; the observed offsets were 1.76–2.04°C. It is shown only for three-LNA LNA:DNA at the IDT default conditions and is not a direct implementation of IDT’s model.</p>
 <section id="calculator" class="level2">
 <h2 class="anchored" data-anchor-id="calculator">Calculator</h2>
+<!-- Page styles keep this calculator self-contained in the rendered HTML. -->
 <style>
   body { font-family: Arial, sans-serif; max-width: 1000px; margin: 0 auto; padding: 20px; background: #f5f5f5; }
   h1, h2, h3 { color: #333; }
@@ -92,6 +94,7 @@ ul.task-list li input[type="checkbox"] {
   th, td { padding: 8px; border-bottom: 1px solid #ddd; text-align: left; }
   th { width: 35%; color: #555; }
   .warning { margin-top: 12px; padding: 10px; color: #805500; background: #fff8e1; }
+  .model-note { margin-top: 20px; padding: 12px; color: #17456b; background: #eaf4fb; border-left: 4px solid #2878a8; }
   .status { margin-top: 12px; color: #555; }
   .error { margin-top: 12px; padding: 12px; color: #c62828; background: #ffebee; border-left: 4px solid #c62828; overflow-wrap: anywhere; }
   @media (max-width: 768px) { .input-row { grid-template-columns: 1fr; } }
@@ -99,6 +102,7 @@ ul.task-list li input[type="checkbox"] {
 
 <main id="calculator-form" class="container" data-model="duplex">
   <div class="input-row">
+    <!-- Sequence inputs and model choices control which strands are compared. -->
     <section class="input-section">
       <h2 class="anchored">Sequences and duplex</h2>
       <div class="input-group">
@@ -123,18 +127,19 @@ ul.task-list li input[type="checkbox"] {
       <div class="input-group">
         <label for="preset">Buffer preset</label>
         <select id="preset">
-          <option value="standard" selected="">Standard defaults</option>
-          <option value="qpcr">qPCR defaults</option>
+          <option value="qpcr" selected="">IDT OligoAnalyzer defaults</option>
+          <option value="standard">Standard low-Mg defaults</option>
           <option value="custom">Custom</option>
         </select>
       </div>
     </section>
 
+    <!-- These concentrations are separate because the models use different units. -->
     <section class="input-section">
       <h2 class="anchored">Concentrations and buffer</h2>
       <div class="input-group">
         <label for="sbt-concentration">Perfect-duplex oligo concentration (µM)</label>
-        <input id="sbt-concentration" type="number" value="0.25" min="0.000001" step="0.01">
+        <input id="sbt-concentration" type="number" value="0.20" min="0.000001" step="0.01">
       </div>
       <div class="input-group">
         <label for="concentration">Mismatch-model primer concentration (nM)</label>
@@ -146,14 +151,15 @@ ul.task-list li input[type="checkbox"] {
       </div>
       <div class="input-group">
         <label for="magnesium">Mg2+ (mM)</label>
-        <input id="magnesium" type="number" value="0" min="0" step="0.1">
+        <input id="magnesium" type="number" value="3" min="0" step="0.1">
       </div>
       <div class="input-group">
         <label for="dntp">dNTP (mM)</label>
-        <input id="dntp" type="number" value="0" min="0" step="0.1">
+        <input id="dntp" type="number" value="0.8" min="0" step="0.1">
       </div>
     </section>
   </div>
+  <!-- Python results from both independent calculations are rendered here. -->
   <button id="calculate" type="button">Calculate Tm</button>
   <p id="status" class="status" role="status">Ready. Python will load when you calculate.</p>
   <div id="results" aria-live="polite"></div>
